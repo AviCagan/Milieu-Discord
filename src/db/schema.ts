@@ -224,6 +224,15 @@ const MIGRATIONS: { name: string; statements: string[] }[] = [
       `alter table keep_picks enable row level security`,
     ],
   },
+  {
+    name: '007_remove_from_server',
+    statements: [
+      // Staff can now remove someone from their pod only, or from the server as well.
+      `alter table member_reports drop constraint member_reports_status_check`,
+      `alter table member_reports add constraint member_reports_status_check
+         check (status in ('open', 'warned', 'removed', 'kicked', 'dismissed'))`,
+    ],
+  },
 ];
 
 export async function migrate(db: Db): Promise<string[]> {

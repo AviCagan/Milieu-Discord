@@ -20,17 +20,22 @@ import {
   removeBlocks,
   reportHistory,
   saveSettings,
-  setFrontChannels,
-  setReportsChannel,
   setStaffChannel,
 } from './db/store.js';
-import { eraseFromPilot, removeFromPilot, resetPodRoom, syncRooms } from './members.js';
+import {
+  eraseFromPilot,
+  kickFromServer,
+  kickProblem,
+  removeFromPilot,
+  resetPodRoom,
+  restoreToPilot,
+  syncRooms,
+} from './members.js';
 import { oneAtATime, settlePods } from './placement.js';
 import { describeOpened, openPods } from './pods.js';
 import { latestVoiceNoteBy, sendDuePrompts } from './prompts.js';
-import { inactiveRoleId } from './roles.js';
-import { createFrontChannels, createStaffChannel, fetchRoom } from './rooms.js';
-import { intakeMessage } from './intake.js';
+import { resetPilot } from './reset.js';
+import { prepareServer } from './setup.js';
 import { numberSettingProblem, parseInterests, type NumberSetting, type Settings } from './settings.js';
 import { buildDigest, notifyStaff, podLabel, splitMessage } from './staff.js';
 import { formatDuration } from './voice.js';
@@ -58,7 +63,7 @@ export const pilotCommand = (() => {
   command.addSubcommand((sub) =>
     sub
       .setName('setup')
-      .setDescription('Choose the staff channel and create the two channels everyone sees')
+      .setDescription('Choose the staff channel and create the shared channels and the reports channel')
       .addChannelOption((option) =>
         option
           .setName('staff_channel')
@@ -69,7 +74,7 @@ export const pilotCommand = (() => {
   );
   command.addSubcommand((sub) => sub.setName('status').setDescription('Show sign-ups, pods and settings'));
   command.addSubcommand((sub) =>
-    sub.setName('open-pods').setDescription('Match the people who are waiting into pods and open them'),
+    sub.setName('open-pods').setDescription('Try now to match the people waiting into pods. This normally happens by itself'),
   );
   command.addSubcommand((sub) => {
     sub.setName('set').setDescription('Change a setting');
@@ -114,7 +119,20 @@ export const pilotCommand = (() => {
     sub.addStringOption((option) => option.setName(name).setDescription(description).setRequired(true));
   command.addSubcommand((sub) => nickname(sub.setName('who').setDescription('Look up a member by nickname')));
   command.addSubcommand((sub) =>
-    nickname(sub.setName('remove').setDescription('Remove a member from the pilot and give their seat to someone waiting')),
+    nickname(sub.setName('remove').setDescription('Remove a member from their pod, or from the server too')).addBooleanOption(
+      (option) => option.setName('from_server').setDescription('Also remove them from the Discord server (default: no)'),
+    ),
+  );
+  command.addSubcommand((sub) =>
+    nickname(sub.setName('restore').setDescription('Undo a removal, so the member can be placed in a pod again')),
+  );
+  command.addSubcommand((sub) =>
+    sub
+      .setName('reset')
+      .setDescription('Start again: delete every member room and pod and forget every sign-up')
+      .addStringOption((option) =>
+        option.setName('server_name').setDescription('Type this server\'s name to confirm. This cannot be undone.').setRequired(true),
+      ),
   );
   command.addSubcommand((sub) =>
     nickname(
@@ -131,37 +149,6 @@ export const pilotCommand = (() => {
   );
   return command;
 })();
-
-/**
- * Make sure the two shared channels at the top exist, with the sign-up button in the first.
- * If staff deleted one, both are made again so they stay together and in order.
- */
-async function ensureFrontChannels(
-  guild: ChatInputCommandInteraction<'cached'>['guild'],
-  db: Db,
-): Promise<{ intakeId: string; aboutId: string; created: boolean }> {
-  const saved = await getGuildSettings(db, guild.id);
-  const intake = await fetchRoom(guild, saved.intakeChannelId);
-  const about = await fetchRoom(guild, saved.aboutChannelId);
-  if (intake && about) return { intakeId: intake.id, aboutId: about.id, created: false };
-  const made = await createFrontChannels(guild);
-  await made.intake.send(intakeMessage());
-  await setFrontChannels(db, guild.id, made.intake.id, made.about.id);
-  return { intakeId: made.intake.id, aboutId: made.about.id, created: true };
-}
-
-/** Make sure the staff-only reports channel exists, and return its id. */
-async function ensureReportsChannel(guild: ChatInputCommandInteraction<'cached'>['guild'], db: Db): Promise<string> {
-  const saved = await fetchRoom(guild, (await getGuildSettings(db, guild.id)).reportsChannelId);
-  if (saved) return saved.id;
-  const channel = await createStaffChannel(guild, 'reports');
-  await channel.send(
-    '**Reports.** Each report from a member appears here with the voice note it is about. ' +
-      'Use the buttons under a report to warn the member, remove them from the pilot, or dismiss it.',
-  );
-  await setReportsChannel(db, guild.id, channel.id);
-  return channel.id;
-}
 
 function describeSettings(settings: Settings): string {
   return [
@@ -202,17 +189,15 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
         return;
       }
       await setStaffChannel(db, guild.id, channel.id);
-      const front = await ensureFrontChannels(guild, db);
-      const reportsId = await ensureReportsChannel(guild, db);
-      await inactiveRoleId(guild, db);
+      const ready = await prepareServer(guild, db);
       const restored = await syncRooms(guild, db);
       await interaction.editReply(
         [
           `Staff channel set to ${channel.toString()}.`,
-          front.created
-            ? `Created <#${front.intakeId}> with the sign-up button and <#${front.aboutId}>. Add the rules under the button, and the description and links in the second channel.`
-            : `Sign-up is in <#${front.intakeId}>, and <#${front.aboutId}> is in place.`,
-          `Reports from members arrive in <#${reportsId}>, where staff settle them.`,
+          ready.frontCreated
+            ? `Created <#${ready.intakeId}> with the sign-up button and <#${ready.aboutId}>. Add the rules under the button, and the description and links in the second channel.`
+            : `Sign-up is in <#${ready.intakeId}>, and <#${ready.aboutId}> is in place.`,
+          `Reports from members arrive in <#${ready.reportsId}>, where staff settle them.`,
           restored > 0 ? `Restored rooms for ${restored} member(s).` : '',
         ]
           .filter(Boolean)
@@ -268,6 +253,8 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
       }
       await saveSettings(db, guild.id, changes);
       await interaction.editReply(`Saved.\n${describeSettings({ ...settings, ...changes })}`);
+      // A lower launch number or pod size can mean pods are due to open now.
+      await settlePods(guild, db);
       return;
     }
 
@@ -373,11 +360,68 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
 
     case 'remove': {
       const member = await memberByNickname(db, guild.id, interaction.options.getString('nickname', true));
-      if (!member || !(await removeFromPilot(guild, db, member.id, new Date()))) {
-        await interaction.editReply('Nobody still in the pilot has that nickname.');
+      const fromServer = interaction.options.getBoolean('from_server') ?? false;
+      if (!member) {
+        await interaction.editReply('Nobody in the pilot has that nickname.');
         return;
       }
-      await interaction.editReply(`**${member.nickname}** has been removed from the pilot. Their seat goes to someone in the waiting room.`);
+      if (fromServer) {
+        const problem = await kickProblem(guild, member.userId);
+        if (problem) {
+          await interaction.editReply(`${problem} Nothing was changed.`);
+          return;
+        }
+      }
+      const removed = await removeFromPilot(guild, db, member.id, new Date());
+      if (!removed && !fromServer) {
+        await interaction.editReply(`**${member.nickname}** has already been removed from their pod.`);
+        return;
+      }
+      const problem = fromServer ? await kickFromServer(guild, member.userId) : null;
+      await interaction.editReply(
+        problem
+          ? `**${member.nickname}** is out of their pod, but still in the server. ${problem}`
+          : fromServer
+            ? `**${member.nickname}** has been removed from the server. Their seat goes to someone in the waiting room.`
+            : `**${member.nickname}** has been removed from their pod and will not be placed in another. Their seat goes to someone in the waiting room.`,
+      );
+      return;
+    }
+
+    case 'restore': {
+      const member = await memberByNickname(db, guild.id, interaction.options.getString('nickname', true));
+      if (!member?.removed) {
+        await interaction.editReply('Nobody who was removed has that nickname.');
+        return;
+      }
+      const here = await restoreToPilot(guild, db, member);
+      await interaction.editReply(
+        here
+          ? `**${member.nickname}** is back in the pilot and waiting for a pod.`
+          : `**${member.nickname}** can take part again. They are not in the server, so they get their rooms when they rejoin.`,
+      );
+      return;
+    }
+
+    case 'reset': {
+      if (interaction.options.getString('server_name', true).trim() !== guild.name) {
+        await interaction.editReply(`Nothing was changed. To reset, type the server's name exactly: ${guild.name}`);
+        return;
+      }
+      await interaction.editReply('Resetting. This can take a few minutes.');
+      const result = await oneAtATime(guild.id, () => resetPilot(guild, db));
+      const done = [
+        `**The pilot has been reset.** ${result.forgotten} sign-up(s) forgotten and ${result.deleted} channel(s) deleted.`,
+        `Sign-up is open in <#${result.intakeId}>, and reports arrive in <#${result.reportsId}>. The settings were kept.`,
+        result.leftAlone.length > 0
+          ? `Not made by the bot, so left alone: ${result.leftAlone.map((name) => `#${name}`).join(', ')}.`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+      // Discord stops accepting edits to a reply after fifteen minutes, so the staff channel gets it too.
+      await interaction.editReply(done).catch(() => undefined);
+      await notifyStaff(guild, db, done);
       return;
     }
 

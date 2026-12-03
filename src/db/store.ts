@@ -308,8 +308,9 @@ export async function setInactive(db: Db, memberId: number, since: Date | null):
   await db.query('update members set inactive_since = $2 where id = $1', [memberId, since]);
 }
 
-export async function setRemoved(db: Db, memberId: number, now: Date): Promise<void> {
-  await db.query('update members set removed_at = $2 where id = $1', [memberId, now]);
+/** Mark a member as removed by staff, or with null, let them take part again. */
+export async function setRemoved(db: Db, memberId: number, at: Date | null): Promise<void> {
+  await db.query('update members set removed_at = $2 where id = $1', [memberId, at]);
 }
 
 export async function memberByNickname(db: Db, guildId: string, nickname: string): Promise<Member | undefined> {
@@ -852,6 +853,20 @@ export async function keepPickSummaries(db: Db, guildId: string): Promise<KeepPi
   return rows.map((row) => ({ podId: row.pod_id, picks: row.picks, mutualPairs: row.mutual }));
 }
 
+/** Pairs of members who each picked the other, in any pod, as [lower id, higher id]. */
+export async function mutualKeepPairs(db: Db, guildId: string): Promise<[number, number][]> {
+  const rows = await db.query<{ a: number; b: number }>(
+    `select distinct k.member_id as a, k.picked_id as b
+     from keep_picks k join pods p on p.id = k.pod_id
+     where p.guild_id = $1 and k.member_id < k.picked_id and exists (
+       select 1 from keep_picks r
+       where r.pod_id = k.pod_id and r.member_id = k.picked_id and r.picked_id = k.member_id)
+     order by 1, 2`,
+    [guildId],
+  );
+  return rows.map((row) => [row.a, row.b]);
+}
+
 // ---- Blocks ----
 
 /** Who sent the note that this message is a copy of. */
@@ -937,7 +952,8 @@ export async function closePod(db: Db, guildId: string, podId: number): Promise<
 
 // ---- Reports ----
 
-export type ReportStatus = 'open' | 'warned' | 'removed' | 'dismissed';
+/** `removed` is out of their pod and not placed again; `kicked` is that and out of the server too. */
+export type ReportStatus = 'open' | 'warned' | 'removed' | 'kicked' | 'dismissed';
 
 export interface Report {
   reportId: number;
@@ -1000,8 +1016,8 @@ export async function setReportCard(db: Db, reportId: number, messageId: string)
 }
 
 /**
- * Record what staff decided. A report can be warned once, and then still removed or dismissed;
- * once removed or dismissed it is closed. Returns false if the step is not allowed, so two
+ * Record what staff decided. A report can be warned once, and after that the member can still
+ * be removed or the report dismissed; any of those closes it. Returns false if the step is not allowed, so two
  * staff pressing at once cannot both act.
  */
 export async function settleReport(
@@ -1107,5 +1123,54 @@ export async function eraseMember(db: Db, memberId: number): Promise<void> {
        where id = $1`,
       [memberId],
     );
+  });
+}
+
+// ---- Starting again ----
+
+/** Every channel the bot has recorded for this server's members. */
+export async function memberChannels(db: Db, guildId: string): Promise<string[]> {
+  const rows = await db.query<{ room_channel_id: string | null; desk_channel_id: string | null }>(
+    'select room_channel_id, desk_channel_id from members where guild_id = $1',
+    [guildId],
+  );
+  return rows.flatMap((row) => [row.room_channel_id, row.desk_channel_id]).filter((id): id is string => id !== null);
+}
+
+/**
+ * Forget everyone and everything that happened in this server: members, pods, notes, answers,
+ * reports, blocks and prompts. The settings, the staff channel and the two shared channels
+ * are kept. Returns how many members were forgotten.
+ */
+export async function wipeGuild(db: Db, guildId: string): Promise<number> {
+  return db.transaction(async (tx) => {
+    const pods = 'select id from pods where guild_id = $1';
+    const members = 'select id from members where guild_id = $1';
+    // Ordered so that nothing is deleted while another row still points at it.
+    await tx.query(`delete from keep_picks where pod_id in (${pods})`, [guildId]);
+    await tx.query(`delete from member_reports where pod_id in (${pods})`, [guildId]);
+    await tx.query(`delete from blocks where blocker_id in (${members}) or blocked_id in (${members})`, [guildId]);
+    await tx.query(`delete from answers where member_id in (${members})`, [guildId]);
+    await tx.query(`delete from note_copies where note_id in (select id from notes where pod_id in (${pods}))`, [guildId]);
+    await tx.query(`delete from notes where pod_id in (${pods})`, [guildId]);
+    await tx.query('delete from prompts where guild_id = $1', [guildId]);
+    await tx.query(`delete from seats where pod_id in (${pods})`, [guildId]);
+    await tx.query('delete from pods where guild_id = $1', [guildId]);
+    const forgotten = await tx.query('delete from members where guild_id = $1 returning id', [guildId]);
+    await tx.query(
+      'update guild_settings set last_digest_on = null, reports_channel_id = null, inactive_role_id = null where guild_id = $1',
+      [guildId],
+    );
+    // With no other server's rows left, numbering starts again, so the first pod is pod 1.
+    const [left] = await tx.query<{ rows: number }>(
+      'select (select count(*) from members)::int + (select count(*) from pods)::int + (select count(*) from prompts)::int as rows',
+    );
+    if (left?.rows === 0) {
+      await tx.query(
+        `truncate table keep_picks, member_reports, blocks, answers, note_copies, notes, prompts, seats, pods, members
+         restart identity`,
+      );
+    }
+    return forgotten.length;
   });
 }

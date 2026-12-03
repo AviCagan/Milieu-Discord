@@ -23,7 +23,8 @@ const ABOUT_NAME = 'what-is-milieu';
 /** What a member's room is called until their pod opens; then it takes the pod's name. */
 export const WAITING_ROOM_NAME = 'waiting-room';
 const DESK_NAME = 'front-desk';
-const ROOMS_CATEGORY = 'Pods';
+/** The category, or categories, that hold every member's two rooms. */
+export const ROOMS_CATEGORY = 'Pods';
 // Discord allows 50 channels in a category.
 const CHANNELS_PER_CATEGORY = 50;
 

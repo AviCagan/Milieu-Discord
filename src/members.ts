@@ -126,10 +126,35 @@ export async function handleLeave(guild: Guild, userId: string, db: Db): Promise
   await settlePods(guild, db);
 }
 
+const CANNOT_KICK =
+  'The bot cannot remove that person from the server. It needs the Kick Members permission and a role above theirs.';
+
+/** Why the bot could not remove this person from the server, or null if it can, or they have already gone. */
+export async function kickProblem(guild: Guild, userId: string): Promise<string | null> {
+  const target = await guild.members.fetch(userId).catch(() => null);
+  return !target || target.kickable ? null : CANNOT_KICK;
+}
+
 /**
- * Staff remove someone from the pilot: their seat is freed and offered to the waiting room,
- * their pod room goes, and they are not placed in a pod again. Their front desk stays, so
- * they can be told. Returns false if there was no such member to remove.
+ * Remove someone from the Discord server. Discord then reports that they left, and
+ * `handleLeave` tidies up their rooms. Returns why it failed, or null if they are gone.
+ */
+export async function kickFromServer(guild: Guild, userId: string): Promise<string | null> {
+  const target = await guild.members.fetch(userId).catch(() => null);
+  if (!target) return null;
+  if (!target.kickable) return CANNOT_KICK;
+  try {
+    await target.kick('Removed from the pilot by staff');
+    return null;
+  } catch (error) {
+    return `The bot could not remove that person from the server: ${error instanceof Error ? error.message : String(error)}`;
+  }
+}
+
+/**
+ * Staff remove someone from their pod: their seat is freed and offered to the waiting room,
+ * their pod room goes, and they are not placed in a pod again. They stay in the server, and
+ * their front desk stays so they can be told. Returns false if there was no such member to remove.
  */
 export async function removeFromPilot(guild: Guild, db: Db, memberId: number, now: Date): Promise<boolean> {
   const member = await memberById(db, memberId);
@@ -143,7 +168,7 @@ export async function removeFromPilot(guild: Guild, db: Db, memberId: number, no
     await setRoom(db, member.id, null);
   }
   const desk = await fetchRoom(guild, member.deskChannelId);
-  await desk?.send('Staff have removed you from the pilot. You will not be placed in a pod again.').catch(() => undefined);
+  await desk?.send('Staff have removed you from your pod. You will not be placed in a pod again.').catch(() => undefined);
 
   if (podId !== undefined) {
     const { settings } = await getGuildSettings(db, guild.id);
@@ -200,4 +225,23 @@ export async function eraseFromPilot(guild: Guild, db: Db, member: Member): Prom
   }
   await settlePods(guild, db);
   return removed;
+}
+
+/**
+ * Undo a removal: the member can take part again. If they are still in the server they get a
+ * waiting room straight away; if they were removed from the server they get one when they rejoin.
+ * Returns whether they are in the server now.
+ */
+export async function restoreToPilot(guild: Guild, db: Db, member: Member): Promise<boolean> {
+  await setRemoved(db, member.id, null);
+  const here = await guild.members.fetch(member.userId).catch(() => null);
+  if (!here) return false;
+  await ensureRooms(
+    guild,
+    db,
+    { ...member, removed: false },
+    'Staff have put you back in the pilot. You are in the waiting room for a pod.',
+  );
+  await settlePods(guild, db);
+  return true;
 }

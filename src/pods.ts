@@ -7,6 +7,7 @@ import {
   combinePods,
   createPods,
   hasLaunched,
+  mutualKeepPairs,
   podName,
   podRoster,
   podsWithSpace,
@@ -17,7 +18,15 @@ import {
   type Member,
   type PodWithSpace,
 } from './db/store.js';
-import { combinedRecipe, matchPods, pickReplacement, type Candidate, type GenderRecipe } from './matching.js';
+import {
+  bondKey,
+  combinedRecipe,
+  matchPods,
+  pickReplacement,
+  type Bonds,
+  type Candidate,
+  type GenderRecipe,
+} from './matching.js';
 import { refreshPodCards } from './podCard.js';
 import { comfyNames, podTitle } from './podNames.js';
 import { seeded } from './random.js';
@@ -32,6 +41,8 @@ export interface OpenPodsResult {
   waiting: number;
   /** Set when nothing opened: how many people must be waiting before pods can open. */
   needed?: number;
+  /** Whether these are the first pods this server has opened. */
+  first: boolean;
 }
 
 function toCandidate(member: Member): Candidate | null {
@@ -39,20 +50,26 @@ function toCandidate(member: Member): Candidate | null {
   return { id: member.id, gender: member.gender, ageBand: member.ageBand, interests: member.interests };
 }
 
+/** Pairs who picked each other at a check-in; they are kept together where the seats allow. */
+async function bondsIn(db: Db, guildId: string): Promise<Bonds> {
+  return new Set((await mutualKeepPairs(db, guildId)).map(([a, b]) => bondKey(a, b)));
+}
+
 const introduction = (name: string) =>
   `**${podTitle(name)} is open.** Say hello with a voice note: who are you, and what made you want to join?`;
 
 /**
  * Match the people who are waiting into pods and open them. The first pods need the
- * launch number of sign-ups; once the pilot has launched, one pod's worth of people is enough.
+ * launch number of people waiting; once the pilot has launched, one pod's worth is enough.
  */
 export async function openPods(guild: Guild, db: Db, settings: Settings, seed: number): Promise<OpenPodsResult> {
   const waiting = await waitingMembers(db, guild.id);
-  const needed = (await hasLaunched(db, guild.id)) ? settings.podSize : settings.podsOpenAt;
-  if (waiting.length < needed) return { opened: [], waiting: waiting.length, needed };
+  const first = !(await hasLaunched(db, guild.id));
+  const needed = first ? settings.podsOpenAt : settings.podSize;
+  if (waiting.length < needed) return { opened: [], waiting: waiting.length, needed, first };
 
   const candidates = waiting.flatMap((member) => toCandidate(member) ?? []);
-  const plan = matchPods(candidates, settings.podSize, seed);
+  const plan = matchPods(candidates, settings.podSize, seed, await bondsIn(db, guild.id));
   const names = comfyNames(plan.pods.length, await usedPodNames(db, guild.id), seeded(seed));
   const opened = await db.transaction((tx) => createPods(tx, guild.id, plan.pods, names));
 
@@ -67,7 +84,7 @@ export async function openPods(guild: Guild, db: Db, settings: Settings, seed: n
   }
   // Anyone still waiting sees the new count.
   await refreshWaitingRooms(guild, db);
-  return { opened, waiting: plan.waiting.length };
+  return { opened, waiting: plan.waiting.length, first };
 }
 
 /** A short line per new pod for the staff channel. */
@@ -86,6 +103,7 @@ const joining = (name: string) =>
  */
 export async function fillOpenSeats(guild: Guild, db: Db, settings: Settings): Promise<number> {
   let filled = 0;
+  const bonds = await bondsIn(db, guild.id);
   for (const pod of await podsWithSpace(db, guild.id)) {
     for (let seat = 0; seat < pod.free; seat += 1) {
       const waiting = (await waitingMembers(db, guild.id)).flatMap((member) => toCandidate(member) ?? []);
@@ -94,7 +112,7 @@ export async function fillOpenSeats(guild: Guild, db: Db, settings: Settings): P
       for (const member of pod.members) {
         for (const other of await blockedWith(db, member.id)) blocked.add(other);
       }
-      const newcomer = pickReplacement(pod, waiting, blocked);
+      const newcomer = pickReplacement(pod, waiting, blocked, bonds);
       if (!newcomer) break;
       await seatMember(db, pod.podId, newcomer.id);
       pod.members.push(newcomer);

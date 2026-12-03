@@ -27,6 +27,13 @@ const SINGLE_RECIPE: Record<Gender, GenderRecipe> = { man: 'men', woman: 'women'
 
 // How hard a "narrow" pod pulls towards one age band, against shared interests.
 const AGE_WEIGHT = 10;
+// How hard two people who picked each other are pulled into the same pod. It outweighs fit.
+const BOND_WEIGHT = 100;
+
+/** Pairs who each said they would like to stay with the other, each held as a `bondKey`. */
+export type Bonds = ReadonlySet<string>;
+const NO_BONDS: Bonds = new Set();
+export const bondKey = (a: number, b: number): string => (a < b ? `${a}:${b}` : `${b}:${a}`);
 const ATTEMPTS = 200;
 const ATTEMPTS_TO_POLISH = 5;
 const MAX_POLISH_PASSES = 50;
@@ -158,12 +165,17 @@ function sharedInterests(a: Candidate, b: Candidate): number {
   return a.interests.filter((interest) => b.interests.includes(interest)).length;
 }
 
-/** Higher is better: shared interests between pod-mates, and for narrow pods, a tight age range. */
-export function podScore(pod: { ageRecipe: AgeRecipe; members: Candidate[] }): number {
+/**
+ * Higher is better: shared interests between pod-mates, pairs who picked each other being
+ * together, and for narrow pods, a tight age range.
+ */
+export function podScore(pod: { ageRecipe: AgeRecipe; members: Candidate[] }, bonds: Bonds = NO_BONDS): number {
   let score = 0;
   for (let i = 0; i < pod.members.length; i += 1) {
     for (let j = i + 1; j < pod.members.length; j += 1) {
-      score += sharedInterests(pod.members[i] as Candidate, pod.members[j] as Candidate);
+      const [a, b] = [pod.members[i] as Candidate, pod.members[j] as Candidate];
+      score += sharedInterests(a, b);
+      if (bonds.has(bondKey(a.id, b.id))) score += BOND_WEIGHT;
     }
   }
   if (pod.ageRecipe === 'narrow') {
@@ -177,7 +189,7 @@ export function podScore(pod: { ageRecipe: AgeRecipe; members: Candidate[] }): n
  * Swap same-gender members between pods while any swap raises the total score.
  * A same-gender swap never changes a pod's gender make-up, so the pods stay valid.
  */
-function polish(pods: Draft[]): number {
+function polish(pods: Draft[], bonds: Bonds): number {
   for (let pass = 0; pass < MAX_POLISH_PASSES; pass += 1) {
     let improved = false;
     for (let a = 0; a < pods.length; a += 1) {
@@ -189,10 +201,10 @@ function polish(pods: Draft[]): number {
             const x = podA.members[i] as Candidate;
             const y = podB.members[j] as Candidate;
             if (x.gender !== y.gender) continue;
-            const before = podScore(podA) + podScore(podB);
+            const before = podScore(podA, bonds) + podScore(podB, bonds);
             podA.members[i] = y;
             podB.members[j] = x;
-            if (podScore(podA) + podScore(podB) > before) {
+            if (podScore(podA, bonds) + podScore(podB, bonds) > before) {
               improved = true;
             } else {
               podA.members[i] = x;
@@ -204,11 +216,11 @@ function polish(pods: Draft[]): number {
     }
     if (!improved) break;
   }
-  return pods.reduce((sum, pod) => sum + podScore(pod), 0);
+  return pods.reduce((sum, pod) => sum + podScore(pod, bonds), 0);
 }
 
 /** The best of many randomised tries at forming `podCount` pods from this pool. */
-function bestDraft(pool: Candidate[], podCount: number, size: number, random: () => number): Draft[] {
+function bestDraft(pool: Candidate[], podCount: number, size: number, random: () => number, bonds: Bonds): Draft[] {
   const drafts = Array.from({ length: ATTEMPTS }, () => draftPods(pool, podCount, size, random));
   const structure = (pods: Draft[]) => ({
     formed: pods.length,
@@ -231,7 +243,7 @@ function bestDraft(pool: Candidate[], podCount: number, size: number, random: ()
   let best = finalists[0]?.pods ?? [];
   let bestScore = -Infinity;
   for (const finalist of finalists) {
-    const score = polish(finalist.pods);
+    const score = polish(finalist.pods, bonds);
     if (score > bestScore) {
       best = finalist.pods;
       bestScore = score;
@@ -248,8 +260,9 @@ function bestDraft(pool: Candidate[], podCount: number, size: number, random: ()
  * - A single-gender pod needs a full pod of that gender; if there are too few, they join mixed pods.
  * - Mixed pods are balanced (see `mixedCountsOk`).
  * - Half the pods of each kind aim for a narrow age range; the rest ignore age.
+ * - Pairs in `bonds` are put in the same pod where the rules above allow it.
  */
-export function matchPods(candidates: Candidate[], podSize: number, seed: number): MatchResult {
+export function matchPods(candidates: Candidate[], podSize: number, seed: number, bonds: Bonds = NO_BONDS): MatchResult {
   const podCount = Math.floor(candidates.length / podSize);
   if (podCount === 0) return { pods: [], waiting: [...candidates] };
 
@@ -258,7 +271,7 @@ export function matchPods(candidates: Candidate[], podSize: number, seed: number
   // Start with the earliest sign-ups. Only if they cannot fill every pod (for example, a lone
   // woman left among men) are later sign-ups brought in to take the place of someone who must wait.
   for (let window = podCount * podSize; window <= candidates.length; window += 1) {
-    const draft = bestDraft(candidates.slice(0, window), podCount, podSize, random);
+    const draft = bestDraft(candidates.slice(0, window), podCount, podSize, random, bonds);
     if (draft.length > pods.length) pods = draft;
     if (pods.length === podCount) break;
   }
@@ -270,13 +283,14 @@ export function matchPods(candidates: Candidate[], podSize: number, seed: number
 /**
  * Choose who takes a freed seat. The newcomer must fit the pod's kind (the same gender for a
  * single-gender pod, a still-balanced mix for a mixed one), must not be in `excluded`, and is
- * otherwise the best fit by the same score the matcher uses. `waiting` is in sign-up order,
- * and ties go to the earliest.
+ * otherwise the best fit by the same score the matcher uses, which favours someone who picked,
+ * and was picked by, a member of the pod. `waiting` is in sign-up order, and ties go to the earliest.
  */
 export function pickReplacement(
   pod: { genderRecipe: GenderRecipe; ageRecipe: AgeRecipe; members: Candidate[] },
   waiting: Candidate[],
   excluded: ReadonlySet<number>,
+  bonds: Bonds = NO_BONDS,
 ): Candidate | null {
   let best: Candidate | null = null;
   let bestScore = -Infinity;
@@ -288,7 +302,7 @@ export function pickReplacement(
     } else if (SINGLE_RECIPE[candidate.gender] !== pod.genderRecipe) {
       continue;
     }
-    const score = podScore({ ageRecipe: pod.ageRecipe, members });
+    const score = podScore({ ageRecipe: pod.ageRecipe, members }, bonds);
     if (score > bestScore) {
       best = candidate;
       bestScore = score;

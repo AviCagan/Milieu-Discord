@@ -232,13 +232,6 @@ export async function handleIntakeForm(interaction: ModalSubmitInteraction<'cach
 
   const totals = await counts(db, guild.id);
   await notifyStaff(guild, db, `Sign-up ${totals.signedUp}: **${name.nickname}**.`);
-  if (totals.pods === 0 && totals.signedUp === settings.podsOpenAt) {
-    await notifyStaff(
-      guild,
-      db,
-      `**${settings.podsOpenAt} people have signed up.** Run \`/pilot open-pods\` when you are ready to match them.`,
-    );
-  }
   if (totals.signedUp === VARY_SIZE_AT) {
     await notifyStaff(
       guild,
@@ -246,7 +239,8 @@ export async function handleIntakeForm(interaction: ModalSubmitInteraction<'cach
       `**${VARY_SIZE_AT} people have signed up.** Pods opened from now on can be a different size: change it with \`/pilot set pod_size\`.`,
     );
   }
-  // A free seat is taken straight away, a full waiting room becomes a pod, and every count updates.
+  // The first pods open when the launch number is reached. After that a free seat is taken
+  // straight away and a full waiting room becomes a pod. Every count updates.
   await settlePods(guild, db);
 }
 

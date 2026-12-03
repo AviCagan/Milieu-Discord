@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { matchPods, mixedCountsOk, type Candidate, type PlannedPod } from '../src/matching.js';
+import { bondKey, matchPods, mixedCountsOk, pickReplacement, type Candidate, type PlannedPod } from '../src/matching.js';
 import type { Gender } from '../src/settings.js';
 
 const INTERESTS = ['Music', 'Books', 'Gaming', 'Sports', 'Travel', 'Pets', 'Tech', 'Outdoors'];
@@ -163,4 +163,35 @@ test('pod size is a setting', () => {
   const { pods } = matchPods(crowd({ man: 12, woman: 12 }), 4, 2);
   assert.equal(pods.length, 6);
   assertValid(pods, 4);
+});
+
+test('two people who picked each other are put in the same pod, whatever the seed', () => {
+  const people = crowd({ woman: 18 });
+  const together = (bonds: Set<string>, seed: number) => {
+    const { pods } = matchPods(people, 6, seed, bonds);
+    assertValid(pods, 6);
+    return pods.some((pod) => [2, 17].every((id) => pod.members.some((member) => member.id === id)));
+  };
+  const seeds = Array.from({ length: 12 }, (_, index) => index + 1);
+  const bonds = new Set([bondKey(17, 2)]);
+  assert.ok(seeds.every((seed) => together(bonds, seed)));
+  assert.ok(seeds.some((seed) => !together(new Set(), seed)), 'without the pick they are sometimes apart');
+});
+
+test('a pick never overrides the rules for who may share a pod', () => {
+  // A man and a woman who picked each other cannot both be in a single-gender pod.
+  const { pods } = matchPods(crowd({ man: 6, woman: 6 }), 6, 3, new Set([bondKey(1, 2)]));
+  assertValid(pods, 6);
+  for (const pod of pods.filter((candidate) => candidate.genderRecipe !== 'mixed')) {
+    assert.ok(![1, 2].every((id) => pod.members.some((member) => member.id === id)));
+  }
+});
+
+test('a free seat goes first to someone who picked, and was picked by, a member of the pod', () => {
+  const person = (id: number, interests: string[]): Candidate => ({ id, gender: 'woman', ageBand: 2, interests });
+  const pod = { genderRecipe: 'women' as const, ageRecipe: 'any' as const, members: [person(1, ['Music', 'Books']), person(2, ['Music'])] };
+  const waiting = [person(10, ['Music', 'Books']), person(11, [])];
+  assert.equal(pickReplacement(pod, waiting, new Set())?.id, 10, 'without a pick, the best fit');
+  assert.equal(pickReplacement(pod, waiting, new Set(), new Set([bondKey(11, 2)]))?.id, 11);
+  assert.equal(pickReplacement(pod, waiting, new Set([11]), new Set([bondKey(11, 2)]))?.id, 10, 'a block still comes first');
 });

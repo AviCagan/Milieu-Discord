@@ -160,12 +160,16 @@ class FakeCategory {
     private readonly server: FakeServer,
     readonly name: string,
   ) {}
+  readonly parentId = null;
   get children() {
     const size = [...this.server.channels.values()].filter(
       (channel) => channel instanceof FakeRoom && channel.parentId === this.id,
     ).length;
     return { cache: { size } };
   }
+  delete = async () => {
+    this.server.channels.delete(this.id);
+  };
 }
 
 export class FakeServer {
@@ -175,6 +179,12 @@ export class FakeServer {
   readonly people = new Map<string, { admin: boolean; bot: boolean; roles: Set<string> }>();
   /** Roles the bot has made, by id. */
   readonly roles = new Map<string, string>();
+  /** The names of the server's AutoMod rules. */
+  readonly automodRules = new Set<string>();
+  /** People the bot is not allowed to remove from the server, as when its role is below theirs. */
+  readonly unkickable = new Set<string>();
+  /** Everyone the bot has removed from the server. */
+  readonly kicked: string[] = [];
 
   /** A channel made by hand, such as the staff channel. */
   addRoom(): FakeRoom {
@@ -213,7 +223,17 @@ export class FakeServer {
       client: { user: { id: this.botId } },
       roles: {
         everyone: { id: 'everyone' },
-        fetch: async (id: string) => (server.roles.has(id) ? { id, name: server.roles.get(id) } : null),
+        fetch: async (id: string) =>
+          server.roles.has(id)
+            ? {
+                id,
+                name: server.roles.get(id),
+                delete: async () => {
+                  server.roles.delete(id);
+                  for (const person of server.people.values()) person.roles.delete(id);
+                },
+              }
+            : null,
         create: async (options: { name: string }) => {
           const id = newId();
           server.roles.set(id, options.name);
@@ -222,7 +242,9 @@ export class FakeServer {
       },
       channels: {
         cache: { find: (test: (channel: unknown) => boolean) => [...server.channels.values()].find(test) },
-        fetch: async (id: string) => {
+        // One channel when asked by id, every channel otherwise, as Discord does.
+        fetch: async (id?: string) => {
+          if (id === undefined) return new Map(server.channels);
           const channel = server.channels.get(id);
           if (!channel) throw new Error('Unknown Channel');
           return channel;
@@ -235,6 +257,10 @@ export class FakeServer {
           server.channels.set(channel.id, channel);
           return channel;
         },
+      },
+      autoModerationRules: {
+        fetch: async () =>
+          new Map([...server.automodRules].map((name) => [name, { name, delete: async () => void server.automodRules.delete(name) }])),
       },
       members: {
         // One member when asked by id, everyone otherwise, as Discord does.
@@ -263,6 +289,12 @@ export class FakeServer {
       roles: {
         add: async (roleId: string) => void person.roles.add(roleId),
         remove: async (roleId: string) => void person.roles.delete(roleId),
+      },
+      kickable: !person.admin && !this.unkickable.has(userId),
+      // Discord then tells the bot the person left; a test passes that on with `handleLeave`.
+      kick: async () => {
+        this.people.delete(userId);
+        this.kicked.push(userId);
       },
     } as unknown as GuildMember;
   }

@@ -35,7 +35,9 @@ export function renderWaiting(member: Member, settings: Settings, totals: Counts
         'It opens by itself when it is full, and a seat that frees up in a running pod may reach you sooner.',
     );
   } else if (totals.signedUp < settings.podsOpenAt) {
-    lines.push(`**${totals.signedUp} of ${settings.podsOpenAt}** people have signed up. Pods open when everyone has arrived.`);
+    lines.push(
+      `**${totals.signedUp} of ${settings.podsOpenAt}** people have signed up. Pods open by themselves when the last one arrives.`,
+    );
   } else {
     lines.push(`**${totals.signedUp}** people have signed up. Pods are about to open.`);
   }

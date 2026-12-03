@@ -6,7 +6,6 @@ import {
   addBlock,
   addPrompt,
   counts,
-  getGuildSettings,
   memberByUser,
   openSeat,
   podName,
@@ -18,7 +17,6 @@ import { handleBack, runHabitSweep } from '../src/habit.js';
 import { handleLeave } from '../src/members.js';
 import { settlePods } from '../src/placement.js';
 import { podChannelName } from '../src/podNames.js';
-import { openPods } from '../src/pods.js';
 import { latestVoiceNoteBy, sendDuePrompts } from '../src/prompts.js';
 import { handleRoomMessage } from '../src/relay.js';
 import { testDb } from './helpers/db.js';
@@ -88,9 +86,9 @@ before(async () => {
   db = await testDb();
   stage = await setUp(server, db, { podSize: 3, podsOpenAt: 3 });
   for (const userId of Object.keys(NAMES)) server.join(userId);
+  // With a launch number of three, the third sign-up opens the first pod.
   for (const userId of ['a', 'b', 'c']) await join(userId);
-  const { settings } = await getGuildSettings(db, server.id);
-  firstPod = (await openPods(guild, db, settings, 1)).opened[0]?.podId ?? 0;
+  firstPod = (await podOf('a')) ?? 0;
   start = new Date();
 });
 after(() => db.close());

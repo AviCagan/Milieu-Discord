@@ -93,29 +93,31 @@ test('a voice note sent before pods open is held back', async () => {
   assert.match(lastPost(room), /has not opened yet/);
 });
 
-test('staff are told when the launch number is reached, and pods cannot open before it', async () => {
+test('pods cannot open before the launch number, and the waiting rooms keep count', async () => {
   const { settings } = await getGuildSettings(db, server.id);
   for (const person of PEOPLE.slice(1, 5)) await signUp(stage, person.userId, person);
+  // Running `/pilot open-pods` early changes nothing.
   const early = await openPods(guild, db, settings, 1);
-  assert.deepEqual([early.opened.length, early.waiting, early.needed], [0, 5, 6]);
+  assert.deepEqual([early.opened.length, early.waiting, early.needed, early.first], [0, 5, 6, true]);
+  assert.deepEqual(await counts(db, server.id), { signedUp: 5, waiting: 5, seated: 0, pods: 0 });
 
   // The first person's waiting room has kept count as the others arrived, in one message.
   const first = await podRoomOf(stage, 'u1');
-  assert.match(allPosts(first), /\*\*5 of 6\*\* people have signed up/);
+  assert.match(allPosts(first), /\*\*5 of 6\*\* people have signed up\. Pods open by themselves when the last one arrives/);
   assert.equal(first.visible.filter((post) => post.content.startsWith('**Waiting room.**')).length, 1);
-
-  await signUp(stage, 'u6', PEOPLE[5]);
-  assert.match(lastPost(stage.staff), /6 people have signed up.*\/pilot open-pods/);
-  assert.match(allPosts(first), /\*\*6\*\* people have signed up\. Pods are about to open/);
 });
 
-test('opening pods seats everyone and shows each member their pod', async () => {
-  const { settings } = await getGuildSettings(db, server.id);
-  const result = await openPods(guild, db, settings, 1);
+test('the first pods open by themselves when the launch number signs up, and each member sees their pod', async () => {
+  await signUp(stage, 'u6', PEOPLE[5]);
   // Three women and three men in pods of three can only be one pod of each.
-  assert.deepEqual(result.opened.map((pod) => pod.genderRecipe).sort(), ['men', 'women']);
-  assert.equal(result.waiting, 0);
+  const pods = await db.query<{ gender_recipe: string }>('select gender_recipe from pods where guild_id = $1', [server.id]);
+  assert.deepEqual(pods.map((pod) => pod.gender_recipe).sort(), ['men', 'women']);
   assert.deepEqual(await counts(db, server.id), { signedUp: 6, waiting: 0, seated: 6, pods: 2 });
+  assert.match(
+    lastPost(stage.staff),
+    /\*\*6 people have signed up, so the first pods are open\.\*\* 0 still waiting\.\nPod \d+ · .+: (male|female), (narrow|any) age, 3 members\nPod \d+ · /,
+  );
+  assert.doesNotMatch(allPosts(stage.staff), /open-pods/, 'staff are not asked to do anything');
 
   const room = await podRoomOf(stage, 'u1');
   const card = podCard(room);

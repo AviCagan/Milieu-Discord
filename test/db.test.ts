@@ -25,6 +25,8 @@ import {
   hasLaunched,
   memberById,
   memberByNickname,
+  memberChannels,
+  mutualKeepPairs,
   noteCopiesBy,
   podActivity,
   podName,
@@ -36,6 +38,7 @@ import {
   removeBlocks,
   reportHistory,
   saveAnswer,
+  saveKeepPicks,
   saveSettings,
   seatMember,
   setCardMessage,
@@ -48,6 +51,7 @@ import {
   settleReport,
   usedPodNames,
   waitingMembers,
+  wipeGuild,
   type IntakeAnswers,
   type Member,
 } from '../src/db/store.js';
@@ -482,4 +486,59 @@ test('erasing a member leaves counts behind and nothing that says who they were'
   // The nickname is free again, and the same account can start afresh.
   const again = await signUp(guild, 'a', 'Amber Fox');
   assert.notEqual(again.id, a.id);
+});
+
+test('only picks made by both people count as a pair, and they outlast the pod', async () => {
+  const guild = newGuild();
+  const [a, b, c] = [await signUp(guild, 'a', 'Amber Fox'), await signUp(guild, 'b', 'Blue Heron'), await signUp(guild, 'c', 'Coral Finch')];
+  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a, b, c), ['Warm Lantern']));
+  assert.ok(pod);
+  await saveKeepPicks(db, a.id, pod.podId, [b.id, c.id, a.id]);
+  await saveKeepPicks(db, b.id, pod.podId, [a.id]);
+  assert.deepEqual(await mutualKeepPairs(db, guild), [[a.id, b.id]]);
+  assert.deepEqual(await mutualKeepPairs(db, newGuild()), []);
+
+  // The picks are what keeps the two together once the pod has closed.
+  await endSeat(db, a.id, 'pod closed');
+  assert.deepEqual(await mutualKeepPairs(db, guild), [[a.id, b.id]]);
+  await saveKeepPicks(db, b.id, pod.podId, []);
+  assert.deepEqual(await mutualKeepPairs(db, guild), []);
+});
+
+test("starting again forgets one server's members and pods, and keeps its settings and other servers", async () => {
+  const guild = newGuild();
+  const other = newGuild();
+  await setStaffChannel(db, guild, 'staff-1');
+  await saveSettings(db, guild, { podSize: 4 });
+  await setReportsChannel(db, guild, 'reports-1');
+  const a = await signUp(guild, 'a', 'Amber Fox');
+  const b = await signUp(guild, 'b', 'Blue Heron');
+  const elsewhere = await signUp(other, 'a', 'Amber Fox');
+  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a, b), ['Warm Lantern']));
+  const seat = await openSeat(db, a.id);
+  assert.ok(pod && seat);
+  await recordNote(
+    db,
+    { podId: pod.podId, seatId: seat.seatId, memberId: a.id, seconds: 20, failed: 0, sentAt: new Date() },
+    [{ channelId: 'room-a', messageId: `${guild}-original` }, { channelId: 'room-b', messageId: `${guild}-copy` }],
+  );
+  await saveAnswer(db, { memberId: a.id, survey: 'weekly', period: 1, question: 'active', value: 4, podId: pod.podId });
+  await saveKeepPicks(db, a.id, pod.podId, [b.id]);
+  await addBlock(db, b.id, a.id);
+  await addReport(db, { reporterId: a.id, reportedId: b.id, podId: pod.podId, noteId: null, details: 'Rude.' });
+  assert.deepEqual((await memberChannels(db, guild)).sort(), [`room-${guild}-a`, `room-${guild}-b`]);
+
+  assert.equal(await wipeGuild(db, guild), 2);
+  assert.deepEqual(await counts(db, guild), { signedUp: 0, waiting: 0, seated: 0, pods: 0 });
+  assert.equal(await hasLaunched(db, guild), false, 'the launch number applies again');
+  assert.equal(await memberByUser(db, guild, 'a'), undefined);
+  for (const table of ['notes', 'answers', 'blocks', 'member_reports', 'keep_picks', 'seats']) {
+    const rows = await db.query(`select 1 from ${table} t where exists (select 1 from members m where m.guild_id = $1)`, [guild]);
+    assert.equal(rows.length, 0, table);
+  }
+  const kept = await getGuildSettings(db, guild);
+  assert.deepEqual([kept.staffChannelId, kept.settings.podSize, kept.reportsChannelId], ['staff-1', 4, null]);
+  assert.equal((await memberByUser(db, other, 'a'))?.id, elsewhere.id, 'another server is untouched');
+  // The same people can sign up afresh under the same nicknames.
+  await signUp(guild, 'a', 'Amber Fox');
 });

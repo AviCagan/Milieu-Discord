@@ -30,7 +30,7 @@ import {
   type ReportStatus,
 } from './db/store.js';
 import { deskOwner } from './desk.js';
-import { removeFromPilot } from './members.js';
+import { kickFromServer, kickProblem, removeFromPilot } from './members.js';
 import { avatarUrl } from './nicknames.js';
 import { fetchRoom } from './rooms.js';
 import { notifyStaff } from './staff.js';
@@ -144,19 +144,21 @@ export async function handleReportNote(interaction: StringSelectMenuInteraction<
 const STATUS_WORDS: Record<ReportStatus, string> = {
   open: 'Open',
   warned: 'Warned',
-  removed: 'Removed from the pilot',
+  removed: 'Removed from their pod',
+  kicked: 'Removed from the server',
   dismissed: 'Dismissed',
 };
 
 function actionButtons(report: Report) {
   // A warning leaves the report open to a later removal; removing or dismissing closes it.
-  if (report.status === 'removed' || report.status === 'dismissed') return [];
+  if (report.status !== 'open' && report.status !== 'warned') return [];
   const button = (action: string, label: string, style: ButtonStyle) =>
     new ButtonBuilder().setCustomId(`${REPORT_ACT_PREFIX}${report.reportId}:${action}`).setLabel(label).setStyle(style);
   return [
     new ActionRowBuilder<ButtonBuilder>().addComponents(
       ...(report.status === 'open' ? [button('warn', 'Warn', ButtonStyle.Primary)] : []),
-      button('remove', 'Remove', ButtonStyle.Danger),
+      button('remove', 'Remove from pod', ButtonStyle.Danger),
+      button('kick', 'Remove from server', ButtonStyle.Danger),
       button('dismiss', 'Dismiss', ButtonStyle.Secondary),
     ),
   ];
@@ -245,6 +247,7 @@ export async function handleReportForm(interaction: ModalSubmitInteraction<'cach
 const REPORTER_TOLD: Record<Exclude<ReportStatus, 'open'>, string> = {
   warned: 'Staff have reviewed your report and acted on it. Thank you for telling us.',
   removed: 'Staff have reviewed your report and acted on it. Thank you for telling us.',
+  kicked: 'Staff have reviewed your report and acted on it. Thank you for telling us.',
   dismissed: 'Staff have reviewed your report. No action was needed this time, but thank you for telling us.',
 };
 
@@ -258,15 +261,25 @@ async function tellAtDesk(guild: Guild, db: Db, memberId: number, text: string):
   await desk?.send(text).catch(() => undefined);
 }
 
-/** Staff pressed Warn, Remove or Dismiss on a report. */
+/** Staff pressed Warn, Remove from pod, Remove from server or Dismiss on a report. */
 export async function handleReportAction(interaction: ButtonInteraction<'cached'>, db: Db, now: Date): Promise<void> {
   if (!interaction.member.permissions.has(PermissionFlagsBits.Administrator)) {
     await interaction.reply({ content: 'Only staff can settle a report.', flags: MessageFlags.Ephemeral });
     return;
   }
   const [id, action] = interaction.customId.slice(REPORT_ACT_PREFIX.length).split(':');
-  const status = ({ warn: 'warned', remove: 'removed', dismiss: 'dismissed' } as const)[action ?? ''];
+  const status = ({ warn: 'warned', remove: 'removed', kick: 'kicked', dismiss: 'dismissed' } as const)[action ?? ''];
   const reportId = Number(id);
+  const { guild } = interaction;
+  const reported = await memberById(db, (await getReport(db, reportId))?.reportedId ?? 0);
+  if (status === 'kicked' && reported) {
+    // Checked before anything is recorded, so a report is never marked as acted on when it was not.
+    const problem = await kickProblem(guild, reported.userId);
+    if (problem) {
+      await interaction.reply({ content: `${problem} Nothing was changed.`, flags: MessageFlags.Ephemeral });
+      return;
+    }
+  }
   if (!status || !(await settleReport(db, reportId, status, interaction.user.id, now))) {
     await interaction.reply({ content: 'That report has already been settled.', flags: MessageFlags.Ephemeral });
     return;
@@ -276,8 +289,17 @@ export async function handleReportAction(interaction: ButtonInteraction<'cached'
   const report = await getReport(db, reportId);
   if (!report) return;
 
-  if (status === 'warned') await tellAtDesk(interaction.guild, db, report.reportedId, WARNING);
-  if (status === 'removed') await removeFromPilot(interaction.guild, db, report.reportedId, now);
-  await tellAtDesk(interaction.guild, db, report.reporterId, REPORTER_TOLD[status]);
+  if (status === 'warned') await tellAtDesk(guild, db, report.reportedId, WARNING);
+  if (status === 'removed' || status === 'kicked') await removeFromPilot(guild, db, report.reportedId, now);
+  await tellAtDesk(guild, db, report.reporterId, REPORTER_TOLD[status]);
   await interaction.editReply(await reportCard(db, report));
+  if (status === 'kicked' && reported) {
+    const problem = await kickFromServer(guild, reported.userId);
+    if (problem) {
+      await interaction.followUp({
+        content: `${problem} They are out of their pod, but still in the server.`,
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+  }
 }

@@ -55,5 +55,7 @@ export const INVITE_PERMISSIONS = [
     P.ManageChannels,
     P.ManageRoles,
     P.ManageGuild,
+    // For staff removing someone from the server on a report.
+    P.KickMembers,
   ]),
 ];
