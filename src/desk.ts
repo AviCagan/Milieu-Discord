@@ -14,7 +14,7 @@ import {
 } from 'discord.js';
 import type { Db } from './db/client.js';
 import { addMemberReport, memberByDesk, openSeat, podRoster } from './db/store.js';
-import { notifyStaff } from './staff.js';
+import { notifyStaff, podLabel } from './staff.js';
 
 export const DESK_REPORT = 'desk:report';
 export const DESK_REPORT_FORM = 'desk:report-form';
@@ -68,7 +68,7 @@ export async function handleReportStart(interaction: ButtonInteraction<'cached'>
             new StringSelectMenuBuilder()
               .setCustomId('who')
               .setPlaceholder('Choose a pod-mate')
-              .addOptions(podMates.map((mate) => ({ label: mate.podName, value: String(mate.memberId) }))),
+              .addOptions(podMates.map((mate) => ({ label: mate.nickname, value: String(mate.memberId) }))),
           ),
         new LabelBuilder()
           .setLabel('What happened?')
@@ -106,6 +106,6 @@ export async function handleReportForm(interaction: ModalSubmitInteraction<'cach
   await notifyStaff(
     interaction.guild,
     db,
-    `**Report** in pod ${owner.seat.podId}: **${owner.member.podName}** reported **${reported.podName}**.\n> ${details.replace(/\n/g, '\n> ')}`,
+    `**Report** in ${await podLabel(db, owner.seat.podId)}: **${owner.member.nickname}** reported **${reported.nickname}**.\n> ${details.replace(/\n/g, '\n> ')}`,
   );
 }

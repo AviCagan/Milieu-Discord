@@ -1,7 +1,6 @@
 import { PermissionFlagsBits, type Guild, type GuildMember } from 'discord.js';
 import type { Db } from './db/client.js';
 import {
-  counts,
   endSeat,
   ensureMember,
   getGuildSettings,
@@ -9,16 +8,18 @@ import {
   memberById,
   memberByUser,
   openSeat,
+  podName,
   setDesk,
   setRoom,
   signedUpMembers,
   type Member,
 } from './db/store.js';
 import { deskMenu } from './desk.js';
-import { POD_ROOM_PLACEHOLDER, refreshPodCards } from './podCard.js';
+import { refreshPodCards } from './podCard.js';
+import { podChannelName } from './podNames.js';
 import { fillOpenSeats } from './pods.js';
-import { createDesk, createPodRoom, deleteRoom, fetchRoom } from './rooms.js';
-import type { Settings } from './settings.js';
+import { WAITING_ROOM_NAME, createDesk, createPodRoom, deleteRoom, fetchRoom } from './rooms.js';
+import { refreshWaitingRooms } from './waiting.js';
 import { forgetWebhook } from './webhooks.js';
 
 /**
@@ -30,17 +31,10 @@ export function canTakePart(member: GuildMember): boolean {
   return !member.user.bot && !member.permissions.has(PermissionFlagsBits.Administrator);
 }
 
-export function waitingMessage(member: Member, settings: Settings, signedUp: number, podsOpen: number): string {
-  const progress =
-    podsOpen === 0 && signedUp < settings.podsOpenAt
-      ? `Pods open once ${settings.podsOpenAt} people have signed up. So far there are ${signedUp}.`
-      : 'You are on the waiting list for the next pod.';
-  return `You are signed up as **${member.podName}**. ${progress} A message will appear here when your pod is ready.`;
-}
-
 /**
- * Make sure a signed-up member has both private rooms, each showing the right thing for where
- * they are. `note` is posted at their front desk first, to explain a change. Returns true if a room was made.
+ * Make sure a signed-up member has both private rooms. Their own room is a waiting room until
+ * they are in a pod; the caller refreshes the waiting rooms afterwards, so the count appears.
+ * `note` is posted at their front desk, to explain a change. Returns true if a room was made.
  */
 export async function ensureRooms(guild: Guild, db: Db, member: Member, note?: string): Promise<boolean> {
   if (!member.signedUp) return false;
@@ -48,34 +42,24 @@ export async function ensureRooms(guild: Guild, db: Db, member: Member, note?: s
   const seat = await openSeat(db, member.id);
   let made = false;
 
-  let desk = await fetchRoom(guild, member.deskChannelId);
-  const hadDesk = desk !== null;
-  // The pod room is made first so it sits above the front desk, as the layout asks.
+  // The member's own room is made first so it sits above the front desk, as the layout asks.
   if (!(await fetchRoom(guild, member.roomChannelId))) {
-    const room = await createPodRoom(guild, member.userId);
+    const name = seat ? podChannelName(await podName(db, seat.podId)) : WAITING_ROOM_NAME;
+    const room = await createPodRoom(guild, member.userId, name);
     await setRoom(db, member.id, room.id);
     if (seat) await refreshPodCards(guild, db, seat.podId, settings.noteCapSeconds);
-    else await room.send(POD_ROOM_PLACEHOLDER);
     made = true;
   }
+  let desk = await fetchRoom(guild, member.deskChannelId);
   if (!desk) {
     desk = await createDesk(guild, member.userId);
     await setDesk(db, member.id, desk.id);
     made = true;
-  }
-
-  if (note) await desk.send(note);
-  if (!hadDesk || note) {
-    if (!seat) {
-      const totals = await counts(db, guild.id);
-      await desk.send(waitingMessage(member, settings, totals.signedUp, totals.pods));
-    }
-  }
-  if (!hadDesk) {
     const menu = await desk.send(deskMenu());
-    // Pinned so the buttons are always one tap away, however much has been posted since.
+    // Pinned so the button is always one tap away, however much has been posted since.
     await menu.pin().catch(() => undefined);
   }
+  if (note) await desk.send(note);
   return made;
 }
 
@@ -85,6 +69,7 @@ export async function syncRooms(guild: Guild, db: Db): Promise<number> {
   for (const member of await signedUpMembers(db, guild.id)) {
     if (await ensureRooms(guild, db, member)) restored += 1;
   }
+  await refreshWaitingRooms(guild, db);
   return restored;
 }
 
@@ -96,10 +81,11 @@ export async function handleJoin(guildMember: GuildMember, db: Db): Promise<void
   // Looking the record up this way also clears the mark that they had left.
   await ensureMember(db, guildMember.guild.id, guildMember.id);
   await ensureRooms(guildMember.guild, db, member);
+  await refreshWaitingRooms(guildMember.guild, db);
 }
 
 /**
- * Swap a member's pod room for a new, empty one, and tell them why at their front desk.
+ * Swap a member's pod room for a fresh waiting room, and tell them why at their front desk.
  * Used when they leave a pod, so that pod's notes do not stay with them.
  */
 export async function resetPodRoom(guild: Guild, db: Db, memberId: number, note: string): Promise<void> {
@@ -111,6 +97,7 @@ export async function resetPodRoom(guild: Guild, db: Db, memberId: number, note:
     await setRoom(db, member.id, null);
   }
   await ensureRooms(guild, db, { ...member, roomChannelId: null }, note);
+  await refreshWaitingRooms(guild, db);
 }
 
 /** Someone left the server: free their seat, remove their rooms and update their pod's cards. */
@@ -129,4 +116,6 @@ export async function handleLeave(guild: Guild, userId: string, db: Db): Promise
     await refreshPodCards(guild, db, podId, settings.noteCapSeconds);
     await fillOpenSeats(guild, db, settings);
   }
+  // One fewer person is signed up, so every waiting room's count changes.
+  await refreshWaitingRooms(guild, db);
 }

@@ -25,7 +25,7 @@ import { resetPodRoom } from './members.js';
 import { refreshPodCards } from './podCard.js';
 import { fillOpenSeats } from './pods.js';
 import { fetchRoom } from './rooms.js';
-import { notifyStaff } from './staff.js';
+import { notifyStaff, podLabel } from './staff.js';
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -74,7 +74,7 @@ async function startVote(guild: Guild, db: Db, seat: SeatActivity, voters: SeatA
     new ButtonBuilder().setCustomId(`${VOTE_PREFIX}${voteId}:replace`).setLabel('Replace').setStyle(ButtonStyle.Primary),
   );
   const content =
-    `**${seat.podName}** has not sent a voice note for a week. Should their seat go to someone new?\n` +
+    `**${seat.nickname}** has not sent a voice note for a week. Should their seat go to someone new?\n` +
     'The seat changes only if everyone in your pod votes **Replace**. Your vote is private. ' +
     `Voting closes <t:${Math.floor(closesAt.getTime() / 1000)}:R>.`;
   for (const voter of voters) {
@@ -97,12 +97,12 @@ async function settleVote(guild: Guild, db: Db, vote: Vote, outcome: NonNullable
   if (!(await closeVote(db, vote.voteId, outcome))) return;
   const seat = await seatMemberId(db, vote.seatId);
   const target = seat && (await memberById(db, seat.memberId));
-  if (!seat || !target?.podName) return;
+  if (!seat || !target?.nickname) return;
 
   for (const ballot of vote.ballots) {
     const room = await fetchRoom(guild, ballot.channelId);
     await room?.messages
-      .edit(ballot.messageId, { content: OUTCOME_TEXT[outcome](target.podName), components: [] })
+      .edit(ballot.messageId, { content: OUTCOME_TEXT[outcome](target.nickname), components: [] })
       .catch(() => undefined);
   }
   if (outcome !== 'replaced') return;
@@ -118,7 +118,7 @@ async function settleVote(guild: Guild, db: Db, vote: Vote, outcome: NonNullable
 
   const { settings } = await getGuildSettings(db, guild.id);
   await refreshPodCards(guild, db, seat.podId, settings.noteCapSeconds);
-  await notifyStaff(guild, db, `Pod ${seat.podId} voted to replace **${target.podName}**.`);
+  await notifyStaff(guild, db, `In ${await podLabel(db, seat.podId)}, the pod voted to replace **${target.nickname}**.`);
   await fillOpenSeats(guild, db, settings);
 }
 
@@ -142,7 +142,11 @@ export async function runHabitSweep(guild: Guild, db: Db, now: Date): Promise<vo
       if (!seat.inactive) {
         await markInactive(db, seat.seatId, now);
         await refreshPodCards(guild, db, seat.podId, settings.noteCapSeconds);
-        await notifyStaff(guild, db, `Pod ${seat.podId}: **${seat.podName}** is inactive after a week without a note.`);
+        await notifyStaff(
+          guild,
+          db,
+          `In ${await podLabel(db, seat.podId)}, **${seat.nickname}** is inactive after a week without a note.`,
+        );
       }
       const askAgain =
         seat.lastVoteClosesAt === null || now.getTime() - seat.lastVoteClosesAt.getTime() >= REVOTE_AFTER_DAYS * DAY_MS;

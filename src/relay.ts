@@ -19,7 +19,7 @@ import {
 } from './db/store.js';
 import { memberSpoke } from './habit.js';
 import { refreshPodCards } from './podCard.js';
-import { avatarUrl } from './podNames.js';
+import { avatarUrl } from './nicknames.js';
 import { fetchRoom } from './rooms.js';
 import { exceedsCap, formatDuration, isVoiceNote, noteInfo } from './voice.js';
 import { download, sendVoiceNote } from './webhooks.js';
@@ -35,7 +35,7 @@ async function notice(message: Message<true>, text: string): Promise<void> {
 
 /**
  * Handle a message posted in a member's room: remove anything that is not a voice note, and
- * copy a voice note into every pod-mate's room as a voice note under the sender's pod name.
+ * copy a voice note into every pod-mate's room as a voice note under the sender's nickname.
  */
 export async function handleRoomMessage(message: Message, db: Db): Promise<void> {
   if (!message.inGuild() || message.author.bot || message.webhookId) return;
@@ -50,7 +50,7 @@ export async function handleRoomMessage(message: Message, db: Db): Promise<void>
   }
 
   const seat = await openSeat(db, member.id);
-  if (!seat || member.podName === null || member.avatar === null) {
+  if (!seat || member.nickname === null || member.avatar === null) {
     await message.delete().catch(() => undefined);
     await notice(
       message,
@@ -83,7 +83,7 @@ export async function handleRoomMessage(message: Message, db: Db): Promise<void>
     (mate) => mate.memberId !== member.id && mate.roomChannelId !== null && !blocked.has(mate.memberId),
   );
   const audio = { data: await download(info.url), durationSeconds: info.durationSeconds, waveform: info.waveform };
-  const identity = { username: member.podName, avatarURL: avatarUrl(member.avatar) };
+  const identity = { username: member.nickname, avatarURL: avatarUrl(member.avatar) };
 
   // A failure in one room must not stop the note reaching the others.
   const outcomes = await Promise.allSettled(

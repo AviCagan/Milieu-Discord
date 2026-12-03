@@ -177,6 +177,20 @@ const MIGRATIONS: { name: string; statements: string[] }[] = [
       `alter table member_reports enable row level security`,
     ],
   },
+  {
+    name: '005_pod_names_and_waiting_rooms',
+    statements: [
+      // A member's alias is now called their nickname, because each pod has a name of its own.
+      `alter table members rename column pod_name to nickname`,
+      `alter index members_pod_name rename to members_nickname`,
+      `alter table pods add column name text`,
+      `update pods set name = 'Pod ' || id where name is null`,
+      `alter table pods alter column name set not null`,
+      `create unique index pods_name on pods (guild_id, lower(name))`,
+      // The message in a member's waiting room that shows the live sign-up count.
+      `alter table members add column waiting_message_id text`,
+    ],
+  },
 ];
 
 export async function migrate(db: Db): Promise<string[]> {

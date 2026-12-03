@@ -5,6 +5,7 @@ import {
   getGuildSettings,
   latestCheckins,
   podActivity,
+  podName,
   type CheckinSummary,
   type Counts,
   type PodActivity,
@@ -40,8 +41,16 @@ export function splitMessage(text: string): string[] {
   return parts;
 }
 
+/** How each kind of pod is described to staff. */
+export const RECIPE_LABELS = { men: 'male', women: 'female', other: 'other', mixed: 'mixed' } as const;
+
 /** A pod with fewer active members than this is flagged for staff, as a candidate to close and re-match. */
 const THIN_POD = 3;
+
+/** How staff messages refer to a pod: its number, which the commands take, and its name. */
+export async function podLabel(db: Db, podId: number): Promise<string> {
+  return `pod ${podId} (${await podName(db, podId)})`;
+}
 
 export function renderDigest(totals: Counts, pods: PodActivity[], checkins: CheckinSummary[], day: string): string {
   const lines = [
@@ -53,7 +62,7 @@ export function renderDigest(totals: Counts, pods: PodActivity[], checkins: Chec
     const thin = pod.activeLast7Days < THIN_POD ? ` · **under ${THIN_POD} active this week**` : '';
     lines.push(
       '',
-      `**Pod ${pod.podId}** (${pod.genderRecipe}, ${pod.ageRecipe} age) · ${pod.seated} seated · ` +
+      `**Pod ${pod.podId} · ${pod.name}** (${RECIPE_LABELS[pod.genderRecipe]}, ${pod.ageRecipe} age) · ${pod.seated} seated · ` +
         `${pod.notesLastDay} notes and ${formatDuration(pod.secondsLastDay)} of audio in 24h · ` +
         `active in 1/3/7 days: ${pod.activeLastDay}/${pod.activeLast3Days}/${pod.activeLast7Days} · ${last}${thin}`,
     );

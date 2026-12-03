@@ -28,7 +28,7 @@ export async function setUp(server: FakeServer, db: Db, settings: { podSize: num
 }
 
 export interface Form {
-  podName: string;
+  nickname: string;
   gender: 'man' | 'woman' | 'other';
   adult?: boolean;
 }
@@ -48,7 +48,7 @@ export async function signUp(stage: Stage, userId: string, form: Form): Promise<
       fields: {
         getCheckbox: () => form.adult ?? true,
         getStringSelectValues: (id: string) => ({ gender: [form.gender], age: ['1'], interests: ['Music', 'Books'] })[id] ?? [],
-        getTextInputValue: () => form.podName,
+        getTextInputValue: () => form.nickname,
       },
       deferReply: async () => undefined,
       editReply: say,
@@ -104,6 +104,6 @@ export async function press<T>(
 export const lastPost = (room: FakeRoom) => room.visible.at(-1)?.content ?? '';
 /** Everything the bot has posted in a room that is still showing, as one text. */
 export const allPosts = (room: FakeRoom) => room.visible.map((post) => post.content).join('\n');
-export const podCard = (room: FakeRoom) => room.visible.find((post) => post.content.startsWith('**Your pod**'));
+export const podCard = (room: FakeRoom) => room.visible.find((post) => post.content.startsWith('**Pod: '));
 /** How many relayed voice notes are in a room. */
 export const heard = (room: FakeRoom) => room.visible.filter((post) => post.via).length;

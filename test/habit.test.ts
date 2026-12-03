@@ -37,8 +37,8 @@ const DAY = 24 * HOUR;
 const later = (ms: number) => new Date(start.getTime() + ms);
 
 // Sorted, because the order of seats within a pod carries no meaning.
-const podNames = async () => (await podRoster(db, podId)).map((mate) => mate.podName).sort();
-const join = (userId: string) => signUp(stage, userId, { podName: NAMES[userId] ?? userId, gender: 'woman' });
+const nicknames = async () => (await podRoster(db, podId)).map((mate) => mate.nickname).sort();
+const join = (userId: string) => signUp(stage, userId, { nickname: NAMES[userId] ?? userId, gender: 'woman' });
 
 /** A voice note from this person, sent at the given moment. */
 async function speak(userId: string, at: Date): Promise<void> {
@@ -75,7 +75,9 @@ test('people who sign up while every pod is full wait', async () => {
   await join('d');
   await join('e');
   assert.equal(await openSeat(db, (await memberByUser(db, server.id, 'd'))?.id ?? 0), undefined);
-  assert.match(allPosts(await deskOf(stage, 'd')), /waiting list for the next pod/);
+  const room = await podRoomOf(stage, 'd');
+  assert.equal(room.name, 'waiting-room');
+  assert.match(lastPost(room), /\*\*2 of 3\*\* people are waiting for the next pod/);
   assert.doesNotMatch(lastPost(stage.staff), /enough for a new pod/, 'two waiting is not yet a pod of three');
 });
 
@@ -124,27 +126,31 @@ test('after a week of silence the member shows as inactive and the rest of the p
 
 test('the seat changes only when every pod-mate votes Replace', async () => {
   assert.match(await vote('a', voteId, 'replace'), /recorded: \*\*Replace\*\*/);
-  assert.deepEqual(await podNames(), ['Amber Fox', 'Blue Heron', 'Coral Finch']);
+  assert.deepEqual(await nicknames(), ['Amber Fox', 'Blue Heron', 'Coral Finch']);
   await vote('b', voteId, 'keep');
-  assert.deepEqual(await podNames(), ['Amber Fox', 'Blue Heron', 'Coral Finch'], 'one Keep is enough to keep the seat');
+  assert.deepEqual(await nicknames(), ['Amber Fox', 'Blue Heron', 'Coral Finch'], 'one Keep is enough to keep the seat');
   assert.match(await vote('c', voteId, 'replace'), /not yours to cast/, 'the member being voted on has no vote');
 
   const oldRoom = await podRoomOf(stage, 'c');
   const desk = await deskOf(stage, 'c');
   await vote('b', voteId, 'replace');
-  assert.deepEqual(await podNames(), ['Amber Fox', 'Blue Heron', 'Dusty Owl'], 'the first person waiting takes the seat');
+  assert.deepEqual(await nicknames(), ['Amber Fox', 'Blue Heron', 'Dusty Owl'], 'the first person waiting takes the seat');
   assert.match(await vote('a', voteId, 'keep'), /vote is over/);
 
   // The replaced member keeps their front desk, is told why, and gets an empty pod room.
   assert.equal(oldRoom.deleted, true);
   assert.equal(desk.deleted, false);
-  assert.match(allPosts(desk), /gave your seat to someone new.*waiting list for the next pod/s);
-  assert.match(lastPost(await podRoomOf(stage, 'c')), /quiet until your pod opens/);
+  assert.match(allPosts(desk), /gave your seat to someone new/);
+  const waitingRoom = await podRoomOf(stage, 'c');
+  assert.equal(waitingRoom.name, 'waiting-room');
+  assert.match(lastPost(waitingRoom), /\*\*2 of 3\*\* people are waiting for the next pod/);
 
   // The newcomer sees the pod and is asked to say hello; the others are told who joined.
   const newcomer = await podRoomOf(stage, 'd');
   assert.match(podCard(newcomer)?.content ?? '', /Dusty Owl\*\* \(you\)/);
-  assert.match(lastPost(newcomer), /joining a pod that is already talking/);
+  assert.match(lastPost(newcomer), /Welcome to Pod: .+joining a pod that is already talking/);
+  assert.equal(newcomer.name, (await podRoomOf(stage, 'a')).name, "the newcomer's room takes the pod's name");
+  assert.doesNotMatch(allPosts(newcomer), /Waiting room/);
   assert.match(lastPost(await podRoomOf(stage, 'a')), /\*\*Dusty Owl\*\* has joined your pod/);
   assert.match(allPosts(await deskOf(stage, 'a')), /seat will go to someone new/);
   assert.match(allPosts(stage.staff), /voted to replace \*\*Coral Finch\*\*/);
@@ -152,7 +158,7 @@ test('the seat changes only when every pod-mate votes Replace', async () => {
 
 test('someone voted out of a pod is not put back into it when another seat frees', async () => {
   await handleLeave(guild, 'a', db);
-  assert.deepEqual(await podNames(), ['Blue Heron', 'Dusty Owl', 'Ember Wolf']);
+  assert.deepEqual(await nicknames(), ['Blue Heron', 'Dusty Owl', 'Ember Wolf']);
   assert.equal(await openSeat(db, (await memberByUser(db, server.id, 'c'))?.id ?? 0), undefined);
 });
 
@@ -169,7 +175,7 @@ test('a note from an inactive member cancels the vote about them', async () => {
   assert.match(allPosts(await deskOf(stage, 'd')), /Blue Heron\*\* is back, so the vote is cancelled/);
   assert.doesNotMatch(allPosts(await deskOf(stage, 'd')), /Blue Heron\*\* has not sent a voice note for a week/);
   assert.doesNotMatch(podCard(await podRoomOf(stage, 'd'))?.content ?? '', /inactive/);
-  assert.deepEqual(await podNames(), ['Blue Heron', 'Dusty Owl', 'Ember Wolf']);
+  assert.deepEqual(await nicknames(), ['Blue Heron', 'Dusty Owl', 'Ember Wolf']);
 });
 
 test('a vote that runs out of time keeps the member, and the pod is not asked again for a week', async () => {
@@ -181,7 +187,7 @@ test('a vote that runs out of time keeps the member, and the pod is not asked ag
 
   await runHabitSweep(guild, db, later(week3 + 50 * HOUR));
   assert.match(allPosts(await deskOf(stage, 'b')), /vote is over\. \*\*Dusty Owl\*\* keeps their seat/);
-  assert.ok((await podNames()).includes('Dusty Owl'));
+  assert.ok((await nicknames()).includes('Dusty Owl'));
 
   const before = (await db.query('select id from votes')).length;
   await speak('b', later(week3 + 3 * DAY));

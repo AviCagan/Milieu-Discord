@@ -1,7 +1,7 @@
 import { MessageFlags, type Guild, type Message } from 'discord.js';
 import type { Db } from './db/client.js';
 import { duePrompts, markPromptSent, seatedRooms, setPromptReach, type Prompt } from './db/store.js';
-import { avatarUrl } from './podNames.js';
+import { avatarUrl } from './nicknames.js';
 import { fetchRoom } from './rooms.js';
 import { notifyStaff } from './staff.js';
 import { noteInfo } from './voice.js';

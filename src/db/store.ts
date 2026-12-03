@@ -10,7 +10,9 @@ export interface Member {
   roomChannelId: string | null;
   /** Their front desk: where the bot talks to them alone. */
   deskChannelId: string | null;
-  podName: string | null;
+  /** The live sign-up count shown in their room while they wait for a pod. */
+  waitingMessageId: string | null;
+  nickname: string | null;
   avatar: number | null;
   gender: Gender | null;
   ageBand: number | null;
@@ -24,7 +26,8 @@ interface MemberRow extends Row {
   user_id: string;
   room_channel_id: string | null;
   desk_channel_id: string | null;
-  pod_name: string | null;
+  waiting_message_id: string | null;
+  nickname: string | null;
   avatar: number | null;
   gender: Gender | null;
   age_band: number | null;
@@ -38,7 +41,8 @@ const toMember = (row: MemberRow): Member => ({
   userId: row.user_id,
   roomChannelId: row.room_channel_id,
   deskChannelId: row.desk_channel_id,
-  podName: row.pod_name,
+  waitingMessageId: row.waiting_message_id,
+  nickname: row.nickname,
   avatar: row.avatar,
   gender: row.gender,
   ageBand: row.age_band,
@@ -143,8 +147,16 @@ export async function memberByDesk(db: Db, channelId: string): Promise<Member | 
   return row && toMember(row);
 }
 
+/** Point a member at a different room. Whatever was posted in the old one is forgotten with it. */
 export async function setRoom(db: Db, memberId: number, channelId: string | null): Promise<void> {
-  await db.query('update members set room_channel_id = $2 where id = $1', [memberId, channelId]);
+  await db.query('update members set room_channel_id = $2, waiting_message_id = null where id = $1', [
+    memberId,
+    channelId,
+  ]);
+}
+
+export async function setWaitingMessage(db: Db, memberId: number, messageId: string | null): Promise<void> {
+  await db.query('update members set waiting_message_id = $2 where id = $1', [memberId, messageId]);
 }
 
 export async function setDesk(db: Db, memberId: number, channelId: string | null): Promise<void> {
@@ -161,28 +173,28 @@ export async function signedUpMembers(db: Db, guildId: string): Promise<Member[]
 }
 
 export interface IntakeAnswers {
-  podName: string;
+  nickname: string;
   avatar: number;
   gender: Gender;
   ageBand: number;
   interests: string[];
 }
 
-/** Save the sign-up form. Returns false if another member already has that pod name. */
+/** Save the sign-up form. Returns false if another member already has that nickname. */
 export async function completeIntake(db: Db, member: Member, answers: IntakeAnswers): Promise<boolean> {
   const rows = await db.query(
     `update members set
-       pod_name = $3, avatar = $4, gender = $5, age_band = $6, interests = $7::jsonb,
+       nickname = $3, avatar = $4, gender = $5, age_band = $6, interests = $7::jsonb,
        adult_confirmed_at = now(), signed_up_at = now()
      where id = $1 and not exists (
        select 1 from members other
-       where other.guild_id = $2 and lower(other.pod_name) = lower($3) and other.id <> $1
+       where other.guild_id = $2 and lower(other.nickname) = lower($3) and other.id <> $1
      )
      returning id`,
     [
       member.id,
       member.guildId,
-      answers.podName,
+      answers.nickname,
       answers.avatar,
       answers.gender,
       answers.ageBand,
@@ -198,7 +210,7 @@ export async function setAvatar(db: Db, memberId: number, avatar: number): Promi
 
 export async function markLeft(db: Db, memberId: number): Promise<void> {
   await db.query(
-    'update members set left_at = now(), room_channel_id = null, desk_channel_id = null where id = $1',
+    'update members set left_at = now(), room_channel_id = null, desk_channel_id = null, waiting_message_id = null where id = $1',
     [memberId],
   );
 }
@@ -240,18 +252,24 @@ export async function counts(db: Db, guildId: string): Promise<Counts> {
 
 export interface CreatedPod {
   podId: number;
+  name: string;
   genderRecipe: GenderRecipe;
   ageRecipe: AgeRecipe;
   memberIds: number[];
 }
 
-/** Save the matcher's plan. Call inside a transaction so a half-made pod never exists. */
-export async function createPods(tx: Db, guildId: string, planned: PlannedPod[]): Promise<CreatedPod[]> {
+/**
+ * Save the matcher's plan, giving each pod the name at the same position in `names`.
+ * Call inside a transaction so a half-made pod never exists.
+ */
+export async function createPods(tx: Db, guildId: string, planned: PlannedPod[], names: string[]): Promise<CreatedPod[]> {
   const created: CreatedPod[] = [];
-  for (const pod of planned) {
+  for (const [index, pod] of planned.entries()) {
+    const name = names[index];
+    if (!name) throw new Error('A pod was planned without a name.');
     const [row] = await tx.query<{ id: number }>(
-      'insert into pods (guild_id, gender_recipe, age_recipe, size) values ($1, $2, $3, $4) returning id',
-      [guildId, pod.genderRecipe, pod.ageRecipe, pod.members.length],
+      'insert into pods (guild_id, gender_recipe, age_recipe, size, name) values ($1, $2, $3, $4, $5) returning id',
+      [guildId, pod.genderRecipe, pod.ageRecipe, pod.members.length, name],
     );
     if (!row) throw new Error('Could not create a pod.');
     for (const member of pod.members) {
@@ -259,12 +277,25 @@ export async function createPods(tx: Db, guildId: string, planned: PlannedPod[])
     }
     created.push({
       podId: row.id,
+      name,
       genderRecipe: pod.genderRecipe,
       ageRecipe: pod.ageRecipe,
       memberIds: pod.members.map((member) => member.id),
     });
   }
   return created;
+}
+
+/** Every name a pod in this server has had, so none is given out twice. */
+export async function usedPodNames(db: Db, guildId: string): Promise<string[]> {
+  const rows = await db.query<{ name: string }>('select name from pods where guild_id = $1', [guildId]);
+  return rows.map((row) => row.name);
+}
+
+export async function podName(db: Db, podId: number): Promise<string> {
+  const [row] = await db.query<{ name: string }>('select name from pods where id = $1', [podId]);
+  if (!row) throw new Error(`There is no pod ${podId}.`);
+  return row.name;
 }
 
 export async function openSeat(db: Db, memberId: number): Promise<{ seatId: number; podId: number } | undefined> {
@@ -290,10 +321,11 @@ export interface PodMate {
   seatId: number;
   memberId: number;
   userId: string;
-  podName: string;
+  nickname: string;
   avatar: number;
   roomChannelId: string | null;
   deskChannelId: string | null;
+  waitingMessageId: string | null;
   cardMessageId: string | null;
   lastNoteAt: Date | null;
   /** Set once the member has gone a week without a note. */
@@ -305,16 +337,17 @@ export async function podRoster(db: Db, podId: number): Promise<PodMate[]> {
     seat_id: number;
     member_id: number;
     user_id: string;
-    pod_name: string;
+    nickname: string;
     avatar: number;
     room_channel_id: string | null;
     desk_channel_id: string | null;
+    waiting_message_id: string | null;
     card_message_id: string | null;
     last_note_at: Date | string | null;
     inactive: boolean;
   }>(
-    `select s.id as seat_id, m.id as member_id, m.user_id, m.pod_name, m.avatar, m.room_channel_id,
-       m.desk_channel_id, s.card_message_id,
+    `select s.id as seat_id, m.id as member_id, m.user_id, m.nickname, m.avatar, m.room_channel_id,
+       m.desk_channel_id, m.waiting_message_id, s.card_message_id,
        s.inactive_since is not null as inactive,
        (select max(n.sent_at) from notes n where n.seat_id = s.id) as last_note_at
      from seats s join members m on m.id = s.member_id
@@ -326,10 +359,11 @@ export async function podRoster(db: Db, podId: number): Promise<PodMate[]> {
     seatId: row.seat_id,
     memberId: row.member_id,
     userId: row.user_id,
-    podName: row.pod_name,
+    nickname: row.nickname,
     avatar: row.avatar,
     roomChannelId: row.room_channel_id,
     deskChannelId: row.desk_channel_id,
+    waitingMessageId: row.waiting_message_id,
     cardMessageId: row.card_message_id,
     lastNoteAt: row.last_note_at === null ? null : new Date(row.last_note_at),
     inactive: row.inactive,
@@ -398,6 +432,7 @@ export async function saveAnswer(
 
 export interface PodActivity {
   podId: number;
+  name: string;
   genderRecipe: GenderRecipe;
   ageRecipe: AgeRecipe;
   seated: number;
@@ -420,6 +455,7 @@ export async function podActivity(db: Db, guildId: string, now: Date): Promise<P
         where n.pod_id = p.id and n.sent_at > ${param})`;
   const rows = await db.query<{
     id: number;
+    name: string;
     gender_recipe: GenderRecipe;
     age_recipe: AgeRecipe;
     seated: number;
@@ -430,7 +466,7 @@ export async function podActivity(db: Db, guildId: string, now: Date): Promise<P
     active_7d: number;
     last_note_at: Date | string | null;
   }>(
-    `select p.id, p.gender_recipe, p.age_recipe,
+    `select p.id, p.name, p.gender_recipe, p.age_recipe,
        (select count(*)::int from seats s where s.pod_id = p.id and s.left_at is null) as seated,
        (select count(*)::int from notes n where n.pod_id = p.id and n.sent_at > $2) as notes_1d,
        (select coalesce(sum(n.seconds), 0)::float8 from notes n where n.pod_id = p.id and n.sent_at > $2) as seconds_1d,
@@ -443,6 +479,7 @@ export async function podActivity(db: Db, guildId: string, now: Date): Promise<P
   );
   return rows.map((row) => ({
     podId: row.id,
+    name: row.name,
     genderRecipe: row.gender_recipe,
     ageRecipe: row.age_recipe,
     seated: row.seated,
@@ -516,7 +553,7 @@ export interface SeatActivity {
   seatId: number;
   podId: number;
   memberId: number;
-  podName: string;
+  nickname: string;
   deskChannelId: string | null;
   /** The later of joining the pod and the last note sent in it. */
   lastActiveAt: Date;
@@ -532,7 +569,7 @@ export async function seatActivity(db: Db, guildId: string): Promise<SeatActivit
     seat_id: number;
     pod_id: number;
     member_id: number;
-    pod_name: string;
+    nickname: string;
     desk_channel_id: string | null;
     last_active_at: Date | string;
     nudges_sent: number;
@@ -540,7 +577,7 @@ export async function seatActivity(db: Db, guildId: string): Promise<SeatActivit
     vote_open: boolean;
     last_vote_closes_at: Date | string | null;
   }>(
-    `select s.id as seat_id, s.pod_id, s.member_id, m.pod_name, m.desk_channel_id, s.nudges_sent,
+    `select s.id as seat_id, s.pod_id, s.member_id, m.nickname, m.desk_channel_id, s.nudges_sent,
        s.inactive_since is not null as inactive,
        greatest(s.joined_at, coalesce((select max(n.sent_at) from notes n where n.seat_id = s.id), s.joined_at)) as last_active_at,
        exists (select 1 from votes v where v.seat_id = s.id and v.outcome is null) as vote_open,
@@ -554,7 +591,7 @@ export async function seatActivity(db: Db, guildId: string): Promise<SeatActivit
     seatId: row.seat_id,
     podId: row.pod_id,
     memberId: row.member_id,
-    podName: row.pod_name,
+    nickname: row.nickname,
     deskChannelId: row.desk_channel_id,
     lastActiveAt: new Date(row.last_active_at),
     nudgesSent: row.nudges_sent,
@@ -846,18 +883,18 @@ export interface NoteSource {
   noteId: number;
   podId: number;
   senderId: number;
-  senderPodName: string;
+  senderNickname: string;
 }
 
 /** Which note a message is a copy of, and who sent it. */
 export async function noteByCopy(db: Db, messageId: string): Promise<NoteSource | undefined> {
-  const [row] = await db.query<{ id: number; pod_id: number; member_id: number; pod_name: string }>(
-    `select n.id, n.pod_id, n.member_id, m.pod_name
+  const [row] = await db.query<{ id: number; pod_id: number; member_id: number; nickname: string }>(
+    `select n.id, n.pod_id, n.member_id, m.nickname
      from note_copies c join notes n on n.id = c.note_id join members m on m.id = n.member_id
      where c.message_id = $1`,
     [messageId],
   );
-  return row && { noteId: row.id, podId: row.pod_id, senderId: row.member_id, senderPodName: row.pod_name };
+  return row && { noteId: row.id, podId: row.pod_id, senderId: row.member_id, senderNickname: row.nickname };
 }
 
 export async function addReport(db: Db, noteId: number, reporterId: number): Promise<void> {

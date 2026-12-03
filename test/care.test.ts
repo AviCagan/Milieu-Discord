@@ -81,10 +81,10 @@ before(async () => {
   db = await testDb();
   stage = await setUp(server, db, { podSize: 3, podsOpenAt: 3 });
   for (const userId of Object.keys(NAMES)) server.join(userId);
-  for (const userId of ['a', 'b', 'c']) await signUp(stage, userId, { podName: NAMES[userId] ?? userId, gender: 'man' });
+  for (const userId of ['a', 'b', 'c']) await signUp(stage, userId, { nickname: NAMES[userId] ?? userId, gender: 'man' });
   const { settings } = await getGuildSettings(db, server.id);
   podId = (await openPods(guild, db, settings, 1)).opened[0]?.podId ?? 0;
-  await signUp(stage, 'z', { podName: 'Zinc Lynx', gender: 'man' }); // on the waiting list
+  await signUp(stage, 'z', { nickname: 'Zinc Lynx', gender: 'man' }); // on the waiting list
 });
 after(() => db.close());
 
@@ -105,7 +105,7 @@ test('a report from the front desk reaches staff with the words, and only for a 
     getTextInputValue: () => 'Kept talking over everyone.\nIt felt hostile.',
   });
   assert.match(await submit('a', 'desk:report-form', report(blue?.id), handleReportForm), /Staff have your report/);
-  assert.match(lastPost(stage.staff), /Report\*\* in pod \d+: \*\*Amber Fox\*\* reported \*\*Blue Heron\*\*\.\n> Kept talking over everyone\.\n> It felt hostile\./);
+  assert.match(lastPost(stage.staff), /Report\*\* in pod \d+ \([A-Za-z ]+\): \*\*Amber Fox\*\* reported \*\*Blue Heron\*\*\.\n> Kept talking over everyone\.\n> It felt hostile\./);
   assert.equal((await db.query('select id from member_reports')).length, 1);
   assert.doesNotMatch(allPosts(await podRoomOf(stage, 'b')), /reported|Kept talking/, 'the person reported is not told');
   assert.doesNotMatch(allPosts(await deskOf(stage, 'b')), /reported|Kept talking/);
@@ -173,7 +173,7 @@ test('flagging a note sends staff a link to it and thanks the member at their de
   assert.equal(await react('b', room, copy.id, REPORT_EMOJI), true);
   assert.match(
     lastPost(stage.staff),
-    new RegExp(`Report\\*\\* in pod ${podId}: \\*\\*Blue Heron\\*\\* flagged a note from \\*\\*Amber Fox\\*\\*.*/channels/${server.id}/${room.id}/${copy.id}`),
+    new RegExp(`Report\\*\\* in pod ${podId} \\([A-Za-z ]+\\): \\*\\*Blue Heron\\*\\* flagged a note from \\*\\*Amber Fox\\*\\*.*/channels/${server.id}/${room.id}/${copy.id}`),
   );
   assert.match(lastPost(await deskOf(stage, 'b')), /Staff have been told/);
   assert.equal((await db.query('select id from reports')).length, 1);
@@ -212,9 +212,11 @@ test('closing a pod puts its members back on the waiting list with an empty pod 
 
   assert.equal(oldRoom.deleted, true);
   assert.equal(desk.deleted, false, 'the front desk stays');
-  assert.match(allPosts(desk), /Your pod has been closed\..*waiting list for the next pod/s);
+  assert.match(allPosts(desk), /Your pod has been closed\./);
   const fresh = await podRoomOf(stage, 'a');
-  assert.match(lastPost(fresh), /quiet until your pod opens/);
+  assert.equal(fresh.name, 'waiting-room');
+  // With no pod left open, the four who are waiting are enough to open pods again.
+  assert.match(lastPost(fresh), /Waiting room.*\*\*4\*\* people have signed up\. Pods are about to open/s);
   // The three from the pod join Zinc Lynx, who was already waiting.
   assert.equal((await waitingMembers(db, server.id)).length, 4);
   assert.deepEqual(await counts(db, server.id), { signedUp: 4, waiting: 4, seated: 0, pods: 0 });

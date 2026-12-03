@@ -15,13 +15,13 @@ import {
 } from './permissions.js';
 
 /**
- * What a member sees, top to bottom: the two shared channels, then their own pod room and
- * front desk. The names can be changed in Discord afterwards; the bot keeps track by id.
+ * What a member sees, top to bottom: the two shared channels, then their own room (a waiting
+ * room that becomes their pod) and front desk. The bot keeps track of channels by id.
  */
 const INTAKE_NAME = 'rules-and-intake';
 const ABOUT_NAME = 'what-is-milieu';
-// Every pod room carries the same neutral name, so a leaked channel name says nothing about who is in it.
-const POD_ROOM_NAME = 'your-pod';
+/** What a member's room is called until their pod opens; then it takes the pod's name. */
+export const WAITING_ROOM_NAME = 'waiting-room';
 const DESK_NAME = 'front-desk';
 const ROOMS_CATEGORY = 'Pods';
 // Discord allows 50 channels in a category.
@@ -60,14 +60,15 @@ async function categoryWithSpace(guild: Guild, name: string, needed: number): Pr
 }
 
 /**
- * A member's pod room: only they and the bot can see it, and only voice notes are allowed in.
- * It asks for a category with two free slots, so the front desk made next lands beside it.
+ * A member's room: their waiting room at first, then their pod. Only they and the bot can see
+ * it, and only voice notes are allowed in. It asks for a category with two free slots, so the
+ * front desk made next lands beside it.
  */
-export function createPodRoom(guild: Guild, userId: string): Promise<TextChannel> {
+export function createPodRoom(guild: Guild, userId: string, name: string): Promise<TextChannel> {
   return inTurn(guild.id, async () => {
     const category = await categoryWithSpace(guild, ROOMS_CATEGORY, 2);
     return guild.channels.create({
-      name: POD_ROOM_NAME,
+      name,
       type: ChannelType.GuildText,
       parent: category.id,
       permissionOverwrites: [

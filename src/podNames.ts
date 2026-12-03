@@ -1,30 +1,43 @@
-/** The colours a member can pick. They are Discord's own default avatars, so nothing has to be hosted. */
-export const AVATARS = ['Blue', 'Grey', 'Green', 'Orange', 'Red', 'Pink'] as const;
+import { shuffle } from './random.js';
 
-export function avatarUrl(index: number): string {
-  return `https://cdn.discordapp.com/embed/avatars/${index % AVATARS.length}.png`;
+// Two short lists of warm, homely words. Every pairing reads as a place you would want to sit.
+const FIRST = [
+  'Amber', 'Calm', 'Cedar', 'Cosy', 'Dusky', 'Gentle', 'Golden', 'Hazel',
+  'Honey', 'Maple', 'Mellow', 'Misty', 'Mossy', 'Quiet', 'Rosy', 'Snug',
+  'Soft', 'Starlit', 'Sunny', 'Toasty', 'Velvet', 'Warm', 'Willow', 'Woolly',
+] as const;
+const SECOND = [
+  'Attic', 'Blanket', 'Burrow', 'Cabin', 'Campfire', 'Cottage', 'Den', 'Fireside',
+  'Garden', 'Greenhouse', 'Hammock', 'Harbour', 'Hearth', 'Kettle', 'Lantern', 'Lighthouse',
+  'Loft', 'Meadow', 'Nook', 'Orchard', 'Porch', 'Teapot', 'Treehouse', 'Window Seat',
+] as const;
+
+/**
+ * Pick `count` pod names that are not in use, such as "Warm Lantern". If every pairing
+ * has been used, a number is added so a name is still never repeated.
+ */
+export function comfyNames(count: number, taken: Iterable<string>, random: () => number): string[] {
+  const used = new Set([...taken].map((name) => name.toLowerCase()));
+  const all = FIRST.flatMap((first) => SECOND.map((second) => `${first} ${second}`));
+  const names: string[] = [];
+  for (let round = 1; names.length < count; round += 1) {
+    for (const base of shuffle(all, random)) {
+      const name = round === 1 ? base : `${base} ${round}`;
+      if (names.length < count && !used.has(name.toLowerCase())) {
+        names.push(name);
+        used.add(name.toLowerCase());
+      }
+    }
+  }
+  return names;
 }
 
-const MIN_LENGTH = 3;
-const MAX_LENGTH = 24;
-// Discord refuses webhook names that contain these words.
-const BLOCKED_WORDS = ['discord', 'clyde', 'everyone', 'here'];
+/** How a pod is named to its members: "Pod: Warm Lantern". */
+export function podTitle(name: string): string {
+  return `Pod: ${name}`;
+}
 
-/** Tidy a pod name typed on the sign-up form, or explain why it cannot be used. */
-export function cleanPodName(raw: string): { podName: string } | { problem: string } {
-  const podName = raw.trim().replace(/\s+/g, ' ');
-  if (podName.length < MIN_LENGTH || podName.length > MAX_LENGTH) {
-    return { problem: `A pod name needs ${MIN_LENGTH} to ${MAX_LENGTH} characters.` };
-  }
-  if (!/^[\p{L}\p{N}' -]+$/u.test(podName)) {
-    return { problem: 'A pod name can use letters, numbers, spaces, hyphens and apostrophes only.' };
-  }
-  if (podName.split(' ').length > 2) {
-    return { problem: 'A pod name is one or two words.' };
-  }
-  const lower = podName.toLowerCase();
-  if (BLOCKED_WORDS.some((word) => lower.includes(word))) {
-    return { problem: 'That pod name contains a word Discord does not allow. Please pick another.' };
-  }
-  return { podName };
+/** The pod's name as a Discord channel name: "pod-warm-lantern". */
+export function podChannelName(name: string): string {
+  return `pod-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`;
 }

@@ -1,6 +1,6 @@
 # Milieu Discord bot
 
-Voice-note pods on Discord: small private groups that talk only by voice note, each member under a pod name instead of their Discord profile.
+Voice-note pods on Discord: small private groups that talk only by voice note, each member under a nickname instead of their Discord profile.
 
 ## How it works
 
@@ -10,12 +10,14 @@ A member sees four channels, top to bottom:
 | --- | --- | --- |
 | `rules-and-intake` | Everyone | The sign-up button, with the rules written underneath by staff |
 | `what-is-milieu` | Everyone | A short description and links, written by staff |
-| `your-pod` | Only that member and the bot | Their pod: they record voice notes here and hear their pod-mates' |
+| `waiting-room`, then `pod-warm-lantern` | Only that member and the bot | A waiting room with a live count of sign-ups. When their pod opens it takes the pod's name, and they record voice notes here and hear their pod-mates' |
 | `front-desk` | Only that member and the bot | Everything between the member and the bot: reporting someone, check-ins, reminders and votes |
 
-A voice note recorded in a pod room is copied into each pod-mate's pod room as a voice note under the sender's pod name. Pod-mates never share a text channel, so a note does not lead to a profile.
+A voice note recorded in a pod room is copied into each pod-mate's pod room as a voice note under the sender's nickname. Pod-mates never share a text channel, so a note does not lead to a profile.
 
-Everyone can see the two shared channels, so their member list shows who is in the server. Discord has no setting to hide that list. It does not show who has which pod name or who is in which pod.
+Each pod is given a cosy name of its own, such as "Pod: Warm Lantern". It heads the pod card, names the room, and appears beside the pod's number in staff messages.
+
+Everyone can see the two shared channels, so their member list shows who is in the server. Discord has no setting to hide that list. It does not show who has which nickname or who is in which pod.
 
 Live voice calls are not offered, because a Discord voice channel always shows the accounts of the people in it.
 
@@ -23,7 +25,8 @@ Each member uses two channels, and Discord allows 500 a server, so one server ho
 
 ## What is built
 
-- **Sign-up.** The form asks for gender, age range, interests, a pod name and an 18+ box. The member's two rooms are then created, and a colour for their avatar and one baseline question wait at their front desk.
+- **Sign-up.** The form asks for gender (male, female or other), age range, interests, a nickname and an 18+ box. The member's two rooms are then created, and a colour for their avatar and one baseline question wait at their front desk.
+- **Waiting room.** Until a member's pod opens, their room shows how many people have signed up out of the number needed, and updates as each person joins. Once pods are running it shows how many are waiting for the next one.
 - **Matching.** `/pilot open-pods` places the people waiting into pods. Half the pods are single-gender and half mixed, chosen at random. Mixed pods are balanced. Half of each kind aim for a narrow age range.
 - **Pods.** Voice notes are relayed between pod-mates. Typed messages and notes over the limit are removed. Emoji reactions are mirrored. A pinned pod card shows who is in the pod and when each last spoke.
 - **Prompts.** Staff send a typed or recorded prompt to every pod or to one, now or after a delay.
@@ -118,11 +121,14 @@ The tests use an in-process Postgres, so nothing needs installing. To run them a
 | `src/pods.ts` | Opening the pods the matcher planned, and filling freed seats |
 | `src/relay.ts` | Relaying voice notes and mirroring reactions |
 | `src/podCard.ts` | The pinned pod card |
+| `src/podNames.ts` | Generating each pod's name |
+| `src/nicknames.ts` | Checking a member's nickname, and avatar colours |
+| `src/waiting.ts` | The waiting room's live count |
 | `src/prompts.ts` | Sending prompts |
 | `src/habit.ts` | Nudges, the inactive mark and the replace vote |
 | `src/checkins.ts` | The weekly check-in and the exit survey |
 | `src/safety.ts` | Report and block |
 | `src/staff.ts` | Staff channel messages and the digest |
 | `src/settings.ts` | Settings staff can change, and their limits |
-| `src/webhooks.ts` | Posting a voice note under a pod name |
+| `src/webhooks.ts` | Posting a voice note under a nickname |
 | `src/db/` | The database connection, tables and queries |

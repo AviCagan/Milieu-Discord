@@ -21,12 +21,12 @@ const server = new FakeServer();
 const guild = server.guild;
 
 const PEOPLE = [
-  { userId: 'u1', podName: 'Amber Fox', gender: 'woman' },
-  { userId: 'u2', podName: 'Blue Heron', gender: 'woman' },
-  { userId: 'u3', podName: 'Coral Finch', gender: 'woman' },
-  { userId: 'u4', podName: 'Dusty Owl', gender: 'man' },
-  { userId: 'u5', podName: 'Ember Wolf', gender: 'man' },
-  { userId: 'u6', podName: 'Flint Hare', gender: 'man' },
+  { userId: 'u1', nickname: 'Amber Fox', gender: 'woman' },
+  { userId: 'u2', nickname: 'Blue Heron', gender: 'woman' },
+  { userId: 'u3', nickname: 'Coral Finch', gender: 'woman' },
+  { userId: 'u4', nickname: 'Dusty Owl', gender: 'man' },
+  { userId: 'u5', nickname: 'Ember Wolf', gender: 'man' },
+  { userId: 'u6', nickname: 'Flint Hare', gender: 'man' },
 ] as const;
 
 before(async () => {
@@ -50,24 +50,24 @@ test('setup makes the two shared channels, with sign-up at the top, and no priva
   assert.ok(everyone.deny.includes(PermissionFlagsBits.SendMessages), 'members read the shared channels but cannot post');
 
   assert.equal(await syncRooms(guild, db), 0);
-  assert.equal(server.named('your-pod').length, 0);
+  assert.equal(server.named('waiting-room').length, 0);
 });
 
-test('the sign-up form refuses an unticked 18+ box, a taken pod name and staff accounts', async () => {
-  assert.match(await signUp(stage, 'u1', { podName: 'Amber Fox', gender: 'woman', adult: false }), /18 or older/);
+test('the sign-up form refuses an unticked 18+ box, a taken nickname and staff accounts', async () => {
+  assert.match(await signUp(stage, 'u1', { nickname: 'Amber Fox', gender: 'woman', adult: false }), /18 or older/);
   assert.equal((await memberByUser(db, server.id, 'u1'))?.signedUp ?? false, false);
-  assert.equal(server.named('your-pod').length, 0, 'no rooms are made for a refused sign-up');
+  assert.equal(server.named('waiting-room').length, 0, 'no rooms are made for a refused sign-up');
 
-  assert.match(await signUp(stage, 'admin', { podName: 'The Boss', gender: 'man' }), /Staff accounts cannot join/);
+  assert.match(await signUp(stage, 'admin', { nickname: 'The Boss', gender: 'man' }), /Staff accounts cannot join/);
 
-  await signUp(stage, 'u1', { podName: 'Amber Fox', gender: 'woman' });
-  assert.match(await signUp(stage, 'u2', { podName: 'amber fox', gender: 'woman' }), /already has the pod name/);
+  await signUp(stage, 'u1', { nickname: 'Amber Fox', gender: 'woman' });
+  assert.match(await signUp(stage, 'u2', { nickname: 'amber fox', gender: 'woman' }), /already has the nickname/);
 });
 
-test('signing up gives a pod room above a front desk, with the last questions waiting at the desk', async () => {
+test('signing up gives a waiting room above a front desk, with the last questions waiting at the desk', async () => {
   const room = await podRoomOf(stage, 'u1');
   const desk = await deskOf(stage, 'u1');
-  assert.deepEqual([room.name, desk.name], ['your-pod', 'front-desk']);
+  assert.deepEqual([room.name, desk.name], ['waiting-room', 'front-desk']);
   assert.ok(Number(room.id) < Number(desk.id), 'the pod room is made first, so it sits above the desk');
   assert.equal(room.parentId, desk.parentId);
 
@@ -76,13 +76,12 @@ test('signing up gives a pod room above a front desk, with the last questions wa
   assert.ok(mine(room).allow.includes(PermissionFlagsBits.SendVoiceMessages));
   assert.ok(mine(desk).deny.includes(PermissionFlagsBits.SendMessages), 'the desk is used through buttons only');
 
-  assert.match(lastPost(room), /quiet until your pod opens/);
+  assert.match(lastPost(room), /Waiting room.*signed up as \*\*Amber Fox\*\*.*\*\*1 of 6\*\* people have signed up/s);
   const posts = desk.visible.map((post) => post.content);
-  assert.match(posts[0] ?? '', /signed up as \*\*Amber Fox\*\*.*6 people.*So far there are 1/);
-  assert.match(posts[1] ?? '', /Front desk/);
-  assert.ok(desk.visible[1]?.pinned, 'the desk buttons are pinned');
-  assert.match(posts[2] ?? '', /colour/);
-  assert.match(posts[3] ?? '', /How often do you feel lonely/);
+  assert.match(posts[0] ?? '', /Front desk/);
+  assert.ok(desk.visible[0]?.pinned, 'the desk button is pinned');
+  assert.match(posts[1] ?? '', /colour/);
+  assert.match(posts[2] ?? '', /How often do you feel lonely/);
   assert.match(lastPost(stage.staff), /Sign-up 1: \*\*Amber Fox\*\*/);
 });
 
@@ -100,8 +99,14 @@ test('staff are told when the launch number is reached, and pods cannot open bef
   const early = await openPods(guild, db, settings, 1);
   assert.deepEqual([early.opened.length, early.waiting, early.needed], [0, 5, 6]);
 
+  // The first person's waiting room has kept count as the others arrived, in one message.
+  const first = await podRoomOf(stage, 'u1');
+  assert.match(allPosts(first), /\*\*5 of 6\*\* people have signed up/);
+  assert.equal(first.visible.filter((post) => post.content.startsWith('**Waiting room.**')).length, 1);
+
   await signUp(stage, 'u6', PEOPLE[5]);
   assert.match(lastPost(stage.staff), /6 people have signed up.*\/pilot open-pods/);
+  assert.match(allPosts(first), /\*\*6\*\* people have signed up\. Pods are about to open/);
 });
 
 test('opening pods seats everyone and shows each member their pod', async () => {
@@ -120,8 +125,15 @@ test('opening pods seats everyone and shows each member their pod', async () => 
   assert.doesNotMatch(card.content, /Dusty Owl/, 'the other pod is not shown');
   assert.match(card.content, /up to 1:00/);
   assert.match(card.content, /front desk/);
-  assert.match(lastPost(room), /Your pod is open/);
-  assert.doesNotMatch(allPosts(room), /quiet until your pod opens/, 'the waiting message is cleared');
+  assert.match(card.content, /^\*\*Pod: [A-Z][a-z]+ [A-Z][A-Za-z ]+\*\*\n/, 'the card is headed by the pod name');
+  assert.match(lastPost(room), /\*\*Pod: .+ is open\.\*\*/);
+  assert.doesNotMatch(allPosts(room), /Waiting room/, 'the waiting count is cleared');
+
+  // The room takes the pod's name, and pod-mates' rooms share it while the other pod's differs.
+  assert.match(room.name, /^pod-[a-z]+(-[a-z]+)+$/);
+  assert.equal((await podRoomOf(stage, 'u2')).name, room.name);
+  assert.notEqual((await podRoomOf(stage, 'u4')).name, room.name);
+  assert.equal(server.named('waiting-room').length, 0);
 });
 
 test('a voice note reaches every pod-mate as a voice note under the pod name, and nobody else', async () => {
@@ -197,7 +209,7 @@ test('when someone leaves the server both their rooms go, and their pod no longe
 
   await handleLeave(guild, 'u3', db);
   assert.deepEqual([oldRoom.deleted, oldDesk.deleted], [true, true]);
-  assert.deepEqual((await podRoster(db, seat.podId)).map((mate) => mate.podName).sort(), ['Amber Fox', 'Blue Heron']);
+  assert.deepEqual((await podRoster(db, seat.podId)).map((mate) => mate.nickname).sort(), ['Amber Fox', 'Blue Heron']);
   assert.doesNotMatch(podCard(await podRoomOf(stage, 'u1'))?.content ?? '', /Coral Finch/);
 
   // A note sent afterwards goes only to the pod-mate who is still there.
@@ -207,13 +219,14 @@ test('when someone leaves the server both their rooms go, and their pod no longe
 
 test('someone who comes back gets fresh rooms and waits for the next pod', async () => {
   await handleJoin(server.join('u3'), db);
-  assert.match(allPosts(await deskOf(stage, 'u3')), /signed up as \*\*Coral Finch\*\*.*waiting list for the next pod/);
   const room = await podRoomOf(stage, 'u3');
-  assert.match(lastPost(room), /quiet until your pod opens/);
+  assert.equal(room.name, 'waiting-room');
+  assert.match(lastPost(room), /signed up as \*\*Coral Finch\*\*.*\*\*1 of 3\*\* people are waiting for the next pod/s);
+  assert.match(allPosts(await deskOf(stage, 'u3')), /Front desk/);
   assert.equal(heard(room), 0, "none of the old pod's notes are in the new room");
 
   // Someone who never signed up gets no rooms by joining; they start at the shared channel.
-  const rooms = server.named('your-pod').length;
+  const rooms = server.named('waiting-room').length;
   await handleJoin(server.join('newcomer'), db);
-  assert.equal(server.named('your-pod').length, rooms);
+  assert.equal(server.named('waiting-room').length, rooms);
 });

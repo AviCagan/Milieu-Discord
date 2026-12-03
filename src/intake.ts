@@ -27,18 +27,19 @@ import {
   type Member,
 } from './db/store.js';
 import { canTakePart, ensureRooms } from './members.js';
-import { AVATARS, cleanPodName } from './podNames.js';
+import { AVATARS, cleanNickname } from './nicknames.js';
 import { fillOpenSeats } from './pods.js';
 import { fetchRoom } from './rooms.js';
 import { AGE_BANDS, GENDERS, type Gender, type Settings } from './settings.js';
 import { notifyStaff } from './staff.js';
+import { refreshWaitingRooms } from './waiting.js';
 
 export const INTAKE_START = 'intake:start';
 export const INTAKE_FORM = 'intake:form';
 export const INTAKE_AVATAR = 'intake:avatar';
 export const BASELINE_LONELY = 'survey:baseline:lonely';
 
-const GENDER_LABELS: Record<Gender, string> = { man: 'Man', woman: 'Woman', other: 'Other' };
+const GENDER_LABELS: Record<Gender, string> = { man: 'Male', woman: 'Female', other: 'Other' };
 
 // The UK Office for National Statistics loneliness question and its five answers.
 const LONELY_ANSWERS = ['Never', 'Hardly ever', 'Occasionally', 'Some of the time', 'Often or always'] as const;
@@ -48,10 +49,10 @@ export function intakeMessage(): MessageCreateOptions {
   return {
     content: [
       '**Join a pod.** A pod is a small group that talks only by voice note. ' +
-        'Your pod never sees your Discord profile, only the pod name you choose.',
+        'Your pod never sees your Discord profile, only the nickname you choose.',
       '',
       'Press **Get started** to answer five quick questions. Two private rooms then appear below: ' +
-        'your pod room, and a front desk that is just you and the bot.',
+        'a waiting room that becomes your pod, and a front desk that is just you and the bot.',
     ].join('\n'),
     components: [
       new ActionRowBuilder<ButtonBuilder>().addComponents(
@@ -96,11 +97,11 @@ function intakeModal(settings: Settings): ModalBuilder {
             .addOptions(settings.interests.map((interest) => ({ label: interest, value: interest }))),
         ),
       new LabelBuilder()
-        .setLabel('Pod name')
+        .setLabel('Nickname')
         .setDescription('One or two words. This is the only name your pod sees.')
         .setTextInputComponent(
           new TextInputBuilder()
-            .setCustomId('pod_name')
+            .setCustomId('nickname')
             .setStyle(TextInputStyle.Short)
             .setMinLength(3)
             .setMaxLength(24)
@@ -113,7 +114,7 @@ function intakeModal(settings: Settings): ModalBuilder {
     );
 }
 
-const roomLinks = (member: Member) => `Your pod room is <#${member.roomChannelId}> and your front desk is <#${member.deskChannelId}>.`;
+const roomLinks = (member: Member) => `Your room is <#${member.roomChannelId}> and your front desk is <#${member.deskChannelId}>.`;
 
 const STAFF_CANNOT_JOIN = {
   content:
@@ -131,9 +132,9 @@ export async function handleIntakeStart(interaction: ButtonInteraction<'cached'>
   if (member?.signedUp) {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     // Their rooms are put back first, in case one has gone missing.
-    await ensureRooms(interaction.guild, db, member);
+    if (await ensureRooms(interaction.guild, db, member)) await refreshWaitingRooms(interaction.guild, db);
     const current = await memberByUser(db, interaction.guildId, interaction.user.id);
-    await interaction.editReply(`You are already signed up as **${member.podName}**. ${current ? roomLinks(current) : ''}`);
+    await interaction.editReply(`You are already signed up as **${member.nickname}**. ${current ? roomLinks(current) : ''}`);
     return;
   }
   const { settings } = await getGuildSettings(db, interaction.guildId);
@@ -164,7 +165,7 @@ export async function handleIntakeForm(interaction: ModalSubmitInteraction<'cach
     await retry('Something on the form did not come through.');
     return;
   }
-  const name = cleanPodName(fields.getTextInputValue('pod_name'));
+  const name = cleanNickname(fields.getTextInputValue('nickname'));
   if ('problem' in name) {
     await retry(name.problem);
     return;
@@ -172,18 +173,18 @@ export async function handleIntakeForm(interaction: ModalSubmitInteraction<'cach
 
   const record = await ensureMember(db, guild.id, interaction.user.id);
   if (record.signedUp) {
-    await interaction.editReply(`You are already signed up as **${record.podName}**.`);
+    await interaction.editReply(`You are already signed up as **${record.nickname}**.`);
     return;
   }
   const saved = await completeIntake(db, record, {
-    podName: name.podName,
+    nickname: name.nickname,
     avatar: record.id % AVATARS.length,
     gender,
     ageBand,
     interests,
   });
   if (!saved) {
-    await retry(`Someone already has the pod name **${name.podName}**.`);
+    await retry(`Someone already has the nickname **${name.nickname}**.`);
     return;
   }
 
@@ -191,7 +192,7 @@ export async function handleIntakeForm(interaction: ModalSubmitInteraction<'cach
   if (!signedUp) throw new Error('The sign-up was saved but could not be read back.');
   await ensureRooms(guild, db, signedUp);
   const member = (await memberByUser(db, guild.id, interaction.user.id)) ?? signedUp;
-  await interaction.editReply(`You are in as **${name.podName}**. ${roomLinks(member)}`);
+  await interaction.editReply(`You are in as **${name.nickname}**. ${roomLinks(member)}`);
 
   // The last two questions wait at the front desk, where they stay until answered.
   const desk = await fetchRoom(guild, member.deskChannelId);
@@ -219,21 +220,20 @@ export async function handleIntakeForm(interaction: ModalSubmitInteraction<'cach
   });
 
   const totals = await counts(db, guild.id);
-  await notifyStaff(guild, db, `Sign-up ${totals.signedUp}: **${name.podName}**.`);
-  if (totals.pods === 0) {
-    if (totals.signedUp === settings.podsOpenAt) {
-      await notifyStaff(
-        guild,
-        db,
-        `**${settings.podsOpenAt} people have signed up.** Run \`/pilot open-pods\` when you are ready to match them.`,
-      );
-    }
-    return;
+  await notifyStaff(guild, db, `Sign-up ${totals.signedUp}: **${name.nickname}**.`);
+  if (totals.pods === 0 && totals.signedUp === settings.podsOpenAt) {
+    await notifyStaff(
+      guild,
+      db,
+      `**${settings.podsOpenAt} people have signed up.** Run \`/pilot open-pods\` when you are ready to match them.`,
+    );
   }
-  // Pods are already running: a free seat is offered first, and a full pod's worth of people waiting is flagged.
-  await fillOpenSeats(guild, db, settings);
-  const { waiting } = await counts(db, guild.id);
-  if (waiting === settings.podSize) {
+  // Once pods are running, a free seat is offered straight away.
+  if (totals.pods > 0) await fillOpenSeats(guild, db, settings);
+  // Every waiting room, this member's included, now shows the new count.
+  await refreshWaitingRooms(guild, db);
+  const { waiting, pods } = await counts(db, guild.id);
+  if (pods > 0 && waiting === settings.podSize) {
     await notifyStaff(guild, db, `**${waiting} people are waiting**, enough for a new pod. Run \`/pilot open-pods\` to open it.`);
   }
 }

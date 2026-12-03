@@ -2,7 +2,7 @@ import type { Guild, MessageReaction, PartialMessageReaction, PartialUser, User 
 import type { Db } from './db/client.js';
 import { addBlock, addReport, memberByRoom, noteByCopy } from './db/store.js';
 import { fetchRoom } from './rooms.js';
-import { notifyStaff } from './staff.js';
+import { notifyStaff, podLabel } from './staff.js';
 
 /** Reacting to a note with one of these asks the bot for help. They are never shown to the pod. */
 export const REPORT_EMOJI = '🚩';
@@ -35,17 +35,17 @@ export async function handleSafetyReaction(
     await notifyStaff(
       guild,
       db,
-      `**Report** in pod ${note.podId}: **${reporter.podName}** flagged a note from **${note.senderPodName}**. Listen: ${link}`,
+      `**Report** in ${await podLabel(db, note.podId)}: **${reporter.nickname}** flagged a note from **${note.senderNickname}**. Listen: ${link}`,
     );
     await desk?.send('Thank you. Staff have been told and will listen to the note you flagged.');
     return true;
   }
 
   if (await addBlock(db, reporter.id, note.senderId)) {
-    await notifyStaff(guild, db, `**Block** in pod ${note.podId}: **${reporter.podName}** blocked **${note.senderPodName}**. Latest note: ${link}`);
+    await notifyStaff(guild, db, `**Block** in ${await podLabel(db, note.podId)}: **${reporter.nickname}** blocked **${note.senderNickname}**. Latest note: ${link}`);
   }
   await desk?.send(
-    `You will no longer hear **${note.senderPodName}**, and they will no longer hear you. Staff have been told in case you need more help.`,
+    `You will no longer hear **${note.senderNickname}**, and they will no longer hear you. Staff have been told in case you need more help.`,
   );
   return true;
 }

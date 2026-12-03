@@ -35,7 +35,7 @@ export class FakeRoom {
     private readonly server: FakeServer,
     readonly parentId: string | null,
     readonly overwrites: unknown[],
-    readonly name = 'channel',
+    public name = 'channel',
     /** A text channel unless told otherwise. */
     readonly type: ChannelType = ChannelType.GuildText,
   ) {}
@@ -69,6 +69,10 @@ export class FakeRoom {
       posted.content = message.content;
       return this.handle(posted);
     },
+    delete: async (id: string) => {
+      const posted = this.posts.find((candidate) => candidate.id === id);
+      if (posted) posted.deleted = true;
+    },
     react: async (id: string, emoji: string) => {
       this.posts.find((candidate) => candidate.id === id)?.reactions.push(emoji);
     },
@@ -91,6 +95,11 @@ export class FakeRoom {
       if (!found) throw new Error('Unknown Message');
       return found;
     },
+  };
+
+  setName = async (name: string) => {
+    this.name = name;
+    return this;
   };
 
   fetchWebhooks = async () => ({ find: () => this.hook ?? undefined });
