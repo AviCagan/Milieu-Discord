@@ -18,7 +18,7 @@ import {
   getGuildSettings,
   memberByNickname,
   openSeat,
-  podExists,
+  openPodByName,
   removeBlocks,
   reportHistory,
   saveSettings,
@@ -321,10 +321,11 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
 
     case 'prompt': {
       const body = interaction.options.getString('text')?.trim() || null;
-      const podId = interaction.options.getInteger('pod');
+      const podNumber = interaction.options.getInteger('pod');
       const delayMinutes = interaction.options.getInteger('delay_minutes') ?? 0;
-      if (podId !== null && !(await podExists(db, guild.id, podId))) {
-        await interaction.editReply(`There is no open pod ${podId}. \`/pilot digest\` lists the pods.`);
+      const podId = podNumber === null ? null : ((await openPodByName(db, guild.id, String(podNumber))) ?? undefined);
+      if (podId === undefined) {
+        await interaction.editReply(`There is no open pod ${podNumber}. \`/pilot digest\` lists the pods.`);
         return;
       }
       let voice: { channelId: string; messageId: string } | null = null;
@@ -349,7 +350,7 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
         createdBy: interaction.user.id,
       });
       const kind = voice ? 'Spoken prompt' : 'Prompt';
-      const target = podId === null ? 'every pod' : `pod ${podId}`;
+      const target = podNumber === null ? 'every pod' : `pod ${podNumber}`;
       if (delayMinutes > 0) {
         await interaction.editReply(`${kind} ${promptId} will go to ${target} in ${delayMinutes} minute(s).`);
         return;
@@ -366,10 +367,11 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
     }
 
     case 'close-pod': {
-      const podId = interaction.options.getInteger('pod', true);
-      const members = await closePod(db, guild.id, podId);
+      const podNumber = interaction.options.getInteger('pod', true);
+      const podId = await openPodByName(db, guild.id, String(podNumber));
+      const members = podId === undefined ? undefined : await closePod(db, guild.id, podId);
       if (!members) {
-        await interaction.editReply(`There is no open pod ${podId}. \`/pilot digest\` lists the pods.`);
+        await interaction.editReply(`There is no open pod ${podNumber}. \`/pilot digest\` lists the pods.`);
         return;
       }
       for (const member of members) {
@@ -377,7 +379,7 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
       }
       await settlePods(guild, db);
       await interaction.editReply(
-        `Pod ${podId} is closed. Its ${members.length} member(s) are back in the waiting room and are placed again automatically.`,
+        `Pod ${podNumber} is closed. Its ${members.length} member(s) are back in the waiting room and are placed again automatically.`,
       );
       return;
     }

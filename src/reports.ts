@@ -32,6 +32,7 @@ import {
 import { deskOwner } from './desk.js';
 import { kickFromServer, kickProblem, removeFromPilot } from './members.js';
 import { avatarUrl } from './nicknames.js';
+import { podTitle } from './podNames.js';
 import { fetchRoom } from './rooms.js';
 import { notifyStaff } from './staff.js';
 import { formatDuration, noteInfo } from './voice.js';
@@ -175,7 +176,7 @@ async function reportCard(db: Db, report: Report) {
   const earlier = history.reports;
   const lines = [
     `**Report #${report.reportId}** · ${STATUS_WORDS[report.status]}${report.handledBy ? ` by <@${report.handledBy}>` : ''}`,
-    `Pod ${report.podId} · ${name}`,
+    podTitle(name),
     `**${reporter?.nickname ?? 'A member'}** reported **${reported?.nickname ?? 'a member'}**.`,
     ...(report.details ? [`> ${report.details.replace(/\n/g, '\n> ')}`] : []),
     report.noteId ? 'The voice note it is about is posted below.' : 'No particular message was chosen.',

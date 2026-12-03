@@ -97,6 +97,6 @@ test('after a reset the same people sign up afresh, and the launch number applie
 
   await signUp(stage, 'c', { nickname: 'Coral Finch', gender: 'woman' });
   assert.deepEqual(await counts(db, server.id), { signedUp: 3, waiting: 0, seated: 3, pods: 1 });
-  const [pod] = await db.query<{ id: number }>('select id from pods where guild_id = $1', [server.id]);
-  assert.match(lastPost(stage.staff), new RegExp(`The first pods are open\\.\\*\\* 3 people placed, 0 still waiting\\.\\nPod ${pod?.id} · `));
+  const [pod] = await db.query<{ name: string }>('select name from pods where guild_id = $1', [server.id]);
+  assert.match(lastPost(stage.staff), new RegExp(`The first pods are open\\.\\*\\* 3 people placed, 0 still waiting\\.\\nPod ${pod?.name}: `));
 });

@@ -21,6 +21,7 @@ import { memberSpoke } from './habit.js';
 import { refreshPodCards } from './podCard.js';
 import { avatarUrl } from './nicknames.js';
 import { fetchRoom } from './rooms.js';
+import { notifyStaff } from './staff.js';
 import { exceedsCap, formatDuration, isVoiceNote, noteInfo } from './voice.js';
 import { download, sendVoiceNote } from './webhooks.js';
 
@@ -33,25 +34,54 @@ async function notice(message: Message<true>, text: string): Promise<void> {
   setTimeout(() => void sent.delete().catch(() => undefined), NOTICE_LIFETIME_MS).unref();
 }
 
+// Staff are told when a message cannot be removed, but not more than once in this long.
+const REMOVAL_ALERT_EVERY_MS = 10 * 60 * 1000;
+const lastRemovalAlert = new Map<string, number>();
+
+/** Take a message out of a member's room. If Discord refuses, staff are told, because the room is no longer voice-only. */
+async function remove(message: Message<true>, db: Db): Promise<void> {
+  try {
+    await message.delete();
+  } catch (error) {
+    console.error(`Could not remove a message in room ${message.channelId}:`, error);
+    const last = lastRemovalAlert.get(message.guildId) ?? 0;
+    if (Date.now() - last < REMOVAL_ALERT_EVERY_MS) return;
+    lastRemovalAlert.set(message.guildId, Date.now());
+    await notifyStaff(
+      message.guild,
+      db,
+      `The bot could not remove a message from a member's room (${error instanceof Error ? error.message : String(error)}). ` +
+        'Check that it still has the Manage Messages permission.',
+    ).catch(() => undefined);
+  }
+}
+
 /**
- * Handle a message posted in a member's room: remove anything that is not a voice note, and
- * copy a voice note into every pod-mate's room as a voice note under the sender's nickname.
+ * Handle a message posted in a member's room: remove anything that is not a voice note from
+ * that member, and copy a voice note into every pod-mate's room as a voice note under the
+ * sender's nickname.
  */
 export async function handleRoomMessage(message: Message, db: Db): Promise<void> {
   if (!message.inGuild() || message.author.bot || message.webhookId) return;
   const member = await memberByRoom(db, message.channelId);
-  // Only the room's own member is handled. Staff who can see the room are left alone.
-  if (!member || member.userId !== message.author.id) return;
+  if (!member) return;
+  // Staff can see every room. Whatever anyone but the room's own member posts is taken out,
+  // voice notes included, so the room only ever holds its pod's voices.
+  if (member.userId !== message.author.id) {
+    await remove(message, db);
+    await notice(message, 'Only the member this room belongs to can post here, so that message was removed.');
+    return;
+  }
 
   if (!isVoiceNote(message)) {
-    await message.delete().catch(() => undefined);
+    await remove(message, db);
     await notice(message, 'This room is voice notes only. Hold the microphone button to record one.');
     return;
   }
 
   const seat = await openSeat(db, member.id);
   if (!seat || member.nickname === null || member.avatar === null) {
-    await message.delete().catch(() => undefined);
+    await remove(message, db);
     await notice(
       message,
       member.signedUp
@@ -68,7 +98,7 @@ export async function handleRoomMessage(message: Message, db: Db): Promise<void>
   }
   const { settings } = await getGuildSettings(db, message.guildId);
   if (exceedsCap(info.durationSeconds, settings.noteCapSeconds)) {
-    await message.delete().catch(() => undefined);
+    await remove(message, db);
     await notice(
       message,
       `That note was ${formatDuration(info.durationSeconds)}. The limit is ` +

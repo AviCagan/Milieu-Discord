@@ -31,7 +31,7 @@ import {
   type PlannedPod,
 } from './matching.js';
 import { refreshPodCards } from './podCard.js';
-import { comfyNames, podTitle } from './podNames.js';
+import { podNumbers, podTitle } from './podNames.js';
 import { seeded } from './random.js';
 import { fetchRoom } from './rooms.js';
 import type { Settings } from './settings.js';
@@ -91,7 +91,7 @@ export async function openPods(guild: Guild, db: Db, settings: Settings, seed: n
     plan = matchPods(order, settings.podSize, seed, bonds, blocks);
   }
   const planned = plan.pods.filter((pod) => !sameClosedPod(pod));
-  const names = comfyNames(planned.length, await usedPodNames(db, guild.id), seeded(seed));
+  const names = podNumbers(planned.length, await usedPodNames(db, guild.id), seeded(seed));
   const opened = await db.transaction((tx) => createPods(tx, guild.id, planned, names));
 
   for (const pod of opened) {
@@ -111,7 +111,7 @@ export async function openPods(guild: Guild, db: Db, settings: Settings, seed: n
 /** A short line per new pod for the staff channel. */
 export function describeOpened(pods: CreatedPod[]): string {
   return pods
-    .map((pod) => `Pod ${pod.podId} · ${pod.name}: ${RECIPE_LABELS[pod.genderRecipe]}, ${pod.ageRecipe} age, ${pod.memberIds.length} members`)
+    .map((pod) => `${podTitle(pod.name)}: ${RECIPE_LABELS[pod.genderRecipe]}, ${pod.ageRecipe} age, ${pod.memberIds.length} members`)
     .join('\n');
 }
 
@@ -186,7 +186,7 @@ async function findCombination(
 
 /**
  * Combine pods that have lost members and now add up to exactly one full pod. The result is
- * a new pod with a new name; everyone keeps their room and their history. Pods with nobody
+ * a new pod with a new number; everyone keeps their room and their history. Pods with nobody
  * left are closed. Returns how many new pods were made.
  */
 export async function combineShortPods(guild: Guild, db: Db, settings: Settings, seed: number): Promise<number> {
@@ -202,7 +202,8 @@ export async function combineShortPods(guild: Guild, db: Db, settings: Settings,
     if (!found) return made;
 
     const oldRosters = (await Promise.all(found.pods.map((pod) => podRoster(db, pod.podId)))).flat();
-    const [name] = comfyNames(1, await usedPodNames(db, guild.id), seeded(seed + made));
+    const oldNames = await Promise.all(found.pods.map((pod) => podName(db, pod.podId)));
+    const [name] = podNumbers(1, await usedPodNames(db, guild.id), seeded(seed + made));
     if (!name) return made;
     const ageRecipe = found.pods.every((pod) => pod.ageRecipe === 'narrow') ? 'narrow' : 'any';
     const podId = await db.transaction((tx) =>
@@ -234,7 +235,7 @@ export async function combineShortPods(guild: Guild, db: Db, settings: Settings,
     await notifyStaff(
       guild,
       db,
-      `Pods ${found.pods.map((pod) => pod.podId).join(' and ')} were combined into pod ${podId} (${name}).`,
+      `Pods ${oldNames.join(' and ')} were combined into ${podTitle(name)}.`,
     );
   }
 }

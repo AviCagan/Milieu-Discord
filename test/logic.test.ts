@@ -11,7 +11,7 @@ import type { PodMate } from '../src/db/store.js';
 import { BOT_ROOM_ALLOW, INVITE_PERMISSIONS, MEMBER_ALLOW, MEMBER_DENY } from '../src/permissions.js';
 import type { Member } from '../src/db/store.js';
 import { renderPodCard } from '../src/podCard.js';
-import { comfyNames, podChannelName, podTitle } from '../src/podNames.js';
+import { podChannelName, podNumbers, podTitle } from '../src/podNames.js';
 import { seeded } from '../src/random.js';
 import { ALL_NICKNAMES, avatarUrl, cleanNickname, pickOffers } from '../src/nicknames.js';
 import { DEFAULT_SETTINGS, mergeSettings, numberSettingProblem, parseInterests } from '../src/settings.js';
@@ -86,17 +86,16 @@ const mate = (memberId: number, nickname: string, lastNoteAt: Date | null): PodM
   lastNoteAt,
 });
 
-test('the pod card is headed by the pod name, names everyone, marks the viewer and shows when each last spoke', () => {
+test('the pod card is headed by the pod number, names everyone, marks the viewer and shows when each last spoke', () => {
   const roster = [mate(1, 'Quiet Maple', new Date('2026-12-03T10:00:00Z')), mate(2, 'Blue Heron', null)];
-  const card = renderPodCard('Warm Lantern', roster, 2, 60);
-  assert.match(card, /^\*\*Pod: Warm Lantern\*\*\n/);
+  const card = renderPodCard('547', roster, 2, 60);
+  assert.match(card, /^\*\*Pod 547\*\*\n/);
   assert.match(card, /- \*\*Quiet Maple\*\* · last note <t:1796292000:R>/);
   assert.match(card, /- \*\*Blue Heron\*\* \(you\) · no notes yet/);
   assert.match(card, /up to 1:00/);
-  assert.match(card, /🔇 to stop hearing that person/);
-  assert.match(card, /To report someone, use your front desk/);
+  assert.match(card, /How to react to a note, mute someone or report someone is pinned at your front desk/);
   assert.doesNotMatch(card, /🚩/, 'reporting is no longer done by reaction');
-  assert.doesNotMatch(renderPodCard('Warm Lantern', roster, 1, 60), /Blue Heron\*\* \(you\)/);
+  assert.doesNotMatch(renderPodCard('547', roster, 1, 60), /Blue Heron\*\* \(you\)/);
 });
 
 test('the digest gives totals and one line per pod', () => {
@@ -105,7 +104,7 @@ test('the digest gives totals and one line per pod', () => {
     [
       {
         podId: 3,
-        name: 'Warm Lantern',
+        name: '547',
         genderRecipe: 'mixed',
         ageRecipe: 'narrow',
         seated: 6,
@@ -121,7 +120,7 @@ test('the digest gives totals and one line per pod', () => {
     '2026-12-10',
   );
   assert.match(digest, /Signed up: 34 · In pods: 30 · Waiting: 4 · Pods: 5/);
-  assert.match(digest, /\*\*Pod 3 · Warm Lantern\*\* \(mixed, narrow age\) · 6 seated · 12 notes and 8:40 of audio in 24h/);
+  assert.match(digest, /\*\*Pod 547\*\* \(mixed, narrow age\) · 6 seated · 12 notes and 8:40 of audio in 24h/);
   assert.match(digest, /active in 1\/3\/7 days: 4\/5\/6 · no notes yet/);
   assert.match(digest, /Week 2 check-in, 4 answered: active 3\.8 · connections 4\.0/);
   assert.doesNotMatch(digest, /under 3 active/);
@@ -180,27 +179,25 @@ test('an unencrypted database connection is warned about, except on this machine
   }
 });
 
-test('pod names are cosy, never repeated, and the same for the same seed', () => {
-  const names = comfyNames(40, [], seeded(7));
-  assert.equal(new Set(names).size, 40);
-  assert.ok(names.every((name) => /^[A-Z][a-z]+ [A-Z][a-z]+( [A-Z][a-z]+)?$/.test(name)), names.join(', '));
-  assert.deepEqual(comfyNames(40, [], seeded(7)), names);
-  assert.notDeepEqual(comfyNames(40, [], seeded(8)), names);
+test('pods are numbered at random from 520 to 599, and no two open pods share a number', () => {
+  const numbers = podNumbers(40, [], seeded(7));
+  assert.equal(new Set(numbers).size, 40);
+  assert.ok(numbers.every((number) => /^5[2-9]\d$/.test(number)), numbers.join(', '));
+  assert.deepEqual(podNumbers(40, [], seeded(7)), numbers);
+  assert.notDeepEqual(podNumbers(40, [], seeded(8)), numbers);
+  assert.notDeepEqual(numbers, [...numbers].sort(), 'they are not handed out in order');
 
-  const more = comfyNames(40, names, seeded(7));
-  assert.ok(more.every((name) => !names.includes(name)), 'names already in use are skipped, whatever their capitals');
-  assert.ok(comfyNames(5, names.map((name) => name.toUpperCase()), seeded(7)).every((name) => !names.includes(name)));
-
-  // With every pairing used, a number keeps the names apart.
-  const everything = comfyNames(576, [], seeded(1));
-  const [extra] = comfyNames(1, everything, seeded(1));
-  assert.match(extra ?? '', / 2$/);
+  // Numbers that open pods are using are skipped, and all eighty can be given out.
+  const rest = podNumbers(40, numbers, seeded(7));
+  assert.ok(rest.every((number) => !numbers.includes(number)));
+  assert.deepEqual([...numbers, ...rest].sort(), Array.from({ length: 80 }, (_, index) => String(520 + index)));
+  // With every number in use, the next ones carry on above the range.
+  assert.deepEqual(podNumbers(2, [...numbers, ...rest], seeded(1)), ['600', '601']);
 });
 
-test('a pod is shown as "Pod: Name" and its room is named to match', () => {
-  assert.equal(podTitle('Warm Lantern'), 'Pod: Warm Lantern');
-  assert.equal(podChannelName('Warm Lantern'), 'pod-warm-lantern');
-  assert.equal(podChannelName('Cosy Window Seat 2'), 'pod-cosy-window-seat-2');
+test('a pod is shown as "Pod 547" and its room is named to match', () => {
+  assert.equal(podTitle('547'), 'Pod 547');
+  assert.equal(podChannelName('547'), 'pod-547');
 });
 
 test('a waiting room shows the live count, and what it counts changes once pods are open', () => {

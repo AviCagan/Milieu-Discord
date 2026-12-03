@@ -413,9 +413,9 @@ export async function createPods(tx: Db, guildId: string, planned: PlannedPod[],
   return created;
 }
 
-/** Every name a pod in this server has had, so none is given out twice. */
+/** The names of the pods open in this server, so no two open pods share one. */
 export async function usedPodNames(db: Db, guildId: string): Promise<string[]> {
-  const rows = await db.query<{ name: string }>('select name from pods where guild_id = $1', [guildId]);
+  const rows = await db.query<{ name: string }>('select name from pods where guild_id = $1 and closed_at is null', [guildId]);
   return rows.map((row) => row.name);
 }
 
@@ -810,9 +810,13 @@ export async function seatedRooms(
   return rows.map((row) => row.channel_id);
 }
 
-export async function podExists(db: Db, guildId: string, podId: number): Promise<boolean> {
-  const rows = await db.query('select 1 from pods where guild_id = $1 and id = $2 and closed_at is null', [guildId, podId]);
-  return rows.length > 0;
+/** The open pod that goes by this number, which is how staff name a pod in a command. */
+export async function openPodByName(db: Db, guildId: string, name: string): Promise<number | undefined> {
+  const [row] = await db.query<{ id: number }>(
+    'select id from pods where guild_id = $1 and lower(name) = lower($2) and closed_at is null',
+    [guildId, name],
+  );
+  return row?.id;
 }
 
 // ---- Check-ins ----

@@ -1,43 +1,29 @@
 import { shuffle } from './random.js';
 
-// Two short lists of warm, homely words. Every pairing reads as a place you would want to sit.
-const FIRST = [
-  'Amber', 'Calm', 'Cedar', 'Cosy', 'Dusky', 'Gentle', 'Golden', 'Hazel',
-  'Honey', 'Maple', 'Mellow', 'Misty', 'Mossy', 'Quiet', 'Rosy', 'Snug',
-  'Soft', 'Starlit', 'Sunny', 'Toasty', 'Velvet', 'Warm', 'Willow', 'Woolly',
-] as const;
-const SECOND = [
-  'Attic', 'Blanket', 'Burrow', 'Cabin', 'Campfire', 'Cottage', 'Den', 'Fireside',
-  'Garden', 'Greenhouse', 'Hammock', 'Harbour', 'Hearth', 'Kettle', 'Lantern', 'Lighthouse',
-  'Loft', 'Meadow', 'Nook', 'Orchard', 'Porch', 'Teapot', 'Treehouse', 'Window Seat',
-] as const;
+/** Pods are told apart by a number from this range, such as "Pod 547". */
+export const FIRST_POD_NUMBER = 520;
+export const LAST_POD_NUMBER = 599;
 
 /**
- * Pick `count` pod names that are not in use, such as "Warm Lantern". If every pairing
- * has been used, a number is added so a name is still never repeated.
+ * Pick `count` pod numbers at random that no open pod is using. A number comes back into use
+ * once its pod has closed. If the whole range is in use, the numbers carry on above it.
  */
-export function comfyNames(count: number, taken: Iterable<string>, random: () => number): string[] {
-  const used = new Set([...taken].map((name) => name.toLowerCase()));
-  const all = FIRST.flatMap((first) => SECOND.map((second) => `${first} ${second}`));
-  const names: string[] = [];
-  for (let round = 1; names.length < count; round += 1) {
-    for (const base of shuffle(all, random)) {
-      const name = round === 1 ? base : `${base} ${round}`;
-      if (names.length < count && !used.has(name.toLowerCase())) {
-        names.push(name);
-        used.add(name.toLowerCase());
-      }
-    }
+export function podNumbers(count: number, taken: Iterable<string>, random: () => number): string[] {
+  const used = new Set(taken);
+  const range = Array.from({ length: LAST_POD_NUMBER - FIRST_POD_NUMBER + 1 }, (_, index) => String(FIRST_POD_NUMBER + index));
+  const numbers = shuffle(range, random).filter((number) => !used.has(number)).slice(0, count);
+  for (let next = LAST_POD_NUMBER + 1; numbers.length < count; next += 1) {
+    if (!used.has(String(next))) numbers.push(String(next));
   }
-  return names;
+  return numbers;
 }
 
-/** How a pod is named to its members: "Pod: Warm Lantern". */
+/** How a pod is named to its members and to staff: "Pod 547". */
 export function podTitle(name: string): string {
-  return `Pod: ${name}`;
+  return `Pod ${name}`;
 }
 
-/** The pod's name as a Discord channel name: "pod-warm-lantern". */
+/** The pod's name as a Discord channel name: "pod-547". */
 export function podChannelName(name: string): string {
   return `pod-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`;
 }

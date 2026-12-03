@@ -223,8 +223,13 @@ test('the front desk has a pinned button to report a member, and the pod card po
   assert.deepEqual(menu.buttons, ['Report a member']);
   assert.doesNotMatch(allPosts(desk), /call/i, 'calls are not offered');
 
+  // How to talk, react, mute and report is kept at the front desk, where it is always pinned.
+  assert.match(menu.content, /How your pod works.*\*\*Talk\.\*\*.*microphone.*\*\*React\.\*\*.*not who left it/s);
+  assert.match(menu.content, new RegExp(`\\*\\*Mute someone\\.\\*\\* React to one of their voice notes with ${BLOCK_EMOJI}.*nobody in your pod is told`, 's'));
+  assert.match(menu.content, /\*\*Report someone\.\*\* Press the button below\. Only staff see a report\./);
+
   const card = podCard(await podRoomOf(stage, 'a'))?.content ?? '';
-  assert.match(card, new RegExp(`${BLOCK_EMOJI} to stop hearing that person.*To report someone, use your front desk`, 's'));
+  assert.match(card, /How to react to a note, mute someone or report someone is pinned at your front desk\./);
   assert.doesNotMatch(card, /🚩/, 'nothing is reported by reacting');
 });
 
@@ -263,7 +268,7 @@ test('reporting asks which member, then which of their voice notes, then for a f
   // Staff get the report in the reports channel, with the voice note itself underneath.
   const [card, note] = stage.reports.visible.slice(before);
   assert.equal(card?.id, (await getReport(db, firstReport))?.cardMessageId);
-  assert.match(card?.content ?? '', new RegExp(`^\\*\\*Report #${firstReport}\\*\\* · Open\\nPod ${podId} · [A-Za-z ]+\\n`));
+  assert.match(card?.content ?? '', new RegExp(`^\\*\\*Report #${firstReport}\\*\\* · Open\\nPod 5\\d\\d\\n`));
   assert.match(card?.content ?? '', /\*\*Amber Fox\*\* reported \*\*Blue Heron\*\*\.\n> Kept talking over everyone\.\n> It felt hostile\./);
   assert.match(card?.content ?? '', /The voice note it is about is posted below\.\nThis is the first report about them\./);
   assert.deepEqual(card?.buttons, ['Warn', 'Remove from pod', 'Remove from server', 'Dismiss']);
@@ -426,7 +431,7 @@ test('the exit survey reaches every seated member and stores their answers', asy
 test('the export gives staff every answer and every member as spreadsheets, under nicknames only', async () => {
   const files = await buildExport(db, server.id);
   const answers = files.answers.trimEnd().split('\r\n');
-  assert.equal(answers[0], 'nickname,form,week,pod,pod_name,active,enjoying,connections,comfortable,lonely,closeness,disappointed,in_touch,answered_on');
+  assert.equal(answers[0], 'nickname,form,week,pod_id,pod_number,active,enjoying,connections,comfortable,lonely,closeness,disappointed,in_touch,answered_on');
   const today = new Date().toISOString().slice(0, 10);
   const name = answers.find((row) => row.startsWith('Amber Fox,weekly,1,'))?.split(',')[4] ?? '';
   // Amber Fox answered both weeks: 5 for everything in week one, 4 in week two.
@@ -441,7 +446,7 @@ test('the export gives staff every answer and every member as spreadsheets, unde
   const members = files.members.trimEnd().split('\r\n');
   assert.equal(
     members[0],
-    'nickname,gender,age_range,interests,signed_up_on,status,pod,pod_name,pod_kind,pod_ages,voice_notes,audio_seconds,last_note_on',
+    'nickname,gender,age_range,interests,signed_up_on,status,pod_id,pod_number,pod_kind,pod_ages,voice_notes,audio_seconds,last_note_on',
   );
   assert.equal(members.length, 1 + 4);
   assert.match(members[1] ?? '', new RegExp(`^Amber Fox,male,25-34,Music; Books,${today},in a pod,${podId},${name},male,(narrow|any),0,0,$`));
@@ -462,7 +467,7 @@ test('a block stops notes passing between two members in both directions, and st
 
   assert.equal(await react('c', room, fromAmber.id, BLOCK_EMOJI), true);
   assert.match(lastPost(await deskOf(stage, 'c')), /no longer hear \*\*Amber Fox\*\*/);
-  assert.match(lastPost(stage.staff), /Block\*\* in pod.*Coral Finch\*\* blocked \*\*Amber Fox/);
+  assert.match(lastPost(stage.staff), /Block\*\* in Pod 5\d\d: \*\*Coral Finch\*\* blocked \*\*Amber Fox/);
 
   const count = async (userId: string) => heard(await podRoomOf(stage, userId));
   const before = { a: await count('a'), b: await count('b'), c: await count('c') };
@@ -504,7 +509,7 @@ test('removing a member from their pod frees the seat for someone waiting, and t
   assert.match(allPosts(room), /\*\*Blue Heron\*\* is no longer in your pod\./);
   assert.match(lastPost(room), /\*\*Zinc Lynx\*\* has joined your pod/);
   assert.doesNotMatch(podCard(room)?.content ?? '', /Blue Heron/);
-  assert.match(lastPost(await podRoomOf(stage, 'z')), /Welcome to Pod: /);
+  assert.match(lastPost(await podRoomOf(stage, 'z')), /Welcome to Pod 5\d\d\./);
 
   assert.deepEqual(await counts(db, server.id), { signedUp: 3, waiting: 0, seated: 3, pods: 1 });
   assert.match(await signUp(stage, 'b', { nickname: 'Blue Again', gender: 'man' }), /removed you from the pilot, so you cannot sign up again/);
@@ -566,7 +571,7 @@ test('closing a pod sends its members to waiting rooms, and they are placed agai
   // A third person arriving completes a pod, which opens without staff doing anything.
   await signUp(stage, 'y', { nickname: 'Yew Stoat', gender: 'man' });
   assert.deepEqual(await counts(db, server.id), { signedUp: 3, waiting: 0, seated: 3, pods: 1 });
-  assert.match(lastPost(await podRoomOf(stage, 'a')), /\*\*Pod: .+ is open\.\*\*/);
+  assert.match(lastPost(await podRoomOf(stage, 'a')), /\*\*Pod 5\d\d is open\.\*\*/);
   assert.match(allPosts(stage.staff), /Opened from the waiting room:/);
 });
 
@@ -612,7 +617,7 @@ test('a removal can be undone, and the member is placed again', async () => {
   assert.match(allPosts(await deskOf(stage, 'b')), /Staff have put you back in the pilot/);
   // The pod has a free seat, so they take it straight away.
   assert.deepEqual(await nicknames(), ['Amber Fox', 'Blue Heron', 'Zinc Lynx']);
-  assert.match(lastPost(await podRoomOf(stage, 'b')), /Welcome to Pod: /);
+  assert.match(lastPost(await podRoomOf(stage, 'b')), /Welcome to Pod 5\d\d\./);
 
   // Someone who was removed from the server gets their rooms when they rejoin.
   const yew = await memberByUser(db, server.id, 'y');

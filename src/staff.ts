@@ -12,6 +12,7 @@ import {
   type KeepPickSummary,
   type PodActivity,
 } from './db/store.js';
+import { podTitle } from './podNames.js';
 import { fetchRoom } from './rooms.js';
 import { formatDuration } from './voice.js';
 
@@ -49,9 +50,9 @@ export const RECIPE_LABELS = { men: 'male', women: 'female', other: 'other', mix
 /** A pod with fewer active members than this is flagged for staff, as a candidate to close and re-match. */
 const THIN_POD = 3;
 
-/** How staff messages refer to a pod: its number, which the commands take, and its name. */
+/** How staff messages refer to a pod: by its number, which is also what the commands take. */
 export async function podLabel(db: Db, podId: number): Promise<string> {
-  return `pod ${podId} (${await podName(db, podId)})`;
+  return podTitle(await podName(db, podId));
 }
 
 export function renderDigest(
@@ -70,7 +71,7 @@ export function renderDigest(
     const thin = pod.activeLast7Days < THIN_POD ? ` · **under ${THIN_POD} active this week**` : '';
     lines.push(
       '',
-      `**Pod ${pod.podId} · ${pod.name}** (${RECIPE_LABELS[pod.genderRecipe]}, ${pod.ageRecipe} age) · ${pod.seated} seated · ` +
+      `**${podTitle(pod.name)}** (${RECIPE_LABELS[pod.genderRecipe]}, ${pod.ageRecipe} age) · ${pod.seated} seated · ` +
         `${pod.notesLastDay} notes and ${formatDuration(pod.secondsLastDay)} of audio in 24h · ` +
         `active in 1/3/7 days: ${pod.activeLastDay}/${pod.activeLast3Days}/${pod.activeLast7Days} · ${last}${thin}`,
     );

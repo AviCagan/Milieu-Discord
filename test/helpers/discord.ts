@@ -138,8 +138,17 @@ export class FakeRoom {
     },
   };
 
+  /** The channel's description, which Discord calls its topic. */
+  topic: string | null = null;
+
   setName = async (name: string) => {
     this.name = name;
+    return this;
+  };
+
+  edit = async (changes: { name?: string; topic?: string | null }) => {
+    if (changes.name !== undefined) this.name = changes.name;
+    if (changes.topic !== undefined) this.topic = changes.topic;
     return this;
   };
 

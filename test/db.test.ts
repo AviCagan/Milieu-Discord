@@ -28,6 +28,7 @@ import {
   memberByNickname,
   memberChannels,
   mutualKeepPairs,
+  openPodByName,
   noteCopiesBy,
   podActivity,
   podName,
@@ -441,8 +442,10 @@ test('combining pods closes the old ones and seats everyone in one new pod', asy
   assert.equal((await openSeat(db, a.id))?.podId, combined);
   assert.deepEqual(await counts(db, guild), { signedUp: 4, waiting: 2, seated: 2, pods: 1 });
   assert.deepEqual(await podsWithSpace(db, guild), []);
-  // The names of closed pods are not handed out again.
-  assert.deepEqual((await usedPodNames(db, guild)).sort(), ['Amber Hearth', 'Quiet Harbour', 'Warm Lantern']);
+  // Only open pods hold on to their names; a closed pod's is free to use again.
+  assert.deepEqual(await usedPodNames(db, guild), ['Amber Hearth']);
+  assert.equal(await openPodByName(db, guild, 'amber hearth'), combined);
+  assert.equal(await openPodByName(db, guild, 'Warm Lantern'), undefined, 'a closed pod is not found by its name');
 
   // A seat that frees in the new pod can be given to someone waiting.
   await endSeat(db, c.id, 'left');

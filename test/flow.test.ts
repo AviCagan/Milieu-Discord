@@ -118,7 +118,7 @@ test('the first pods open by themselves when the launch number signs up, and eac
   assert.deepEqual(await counts(db, server.id), { signedUp: 6, waiting: 0, seated: 6, pods: 2 });
   assert.match(
     lastPost(stage.staff),
-    /\*\*The first pods are open\.\*\* 6 people placed, 0 still waiting\.\nPod \d+ · .+: (male|female), (narrow|any) age, 3 members\nPod \d+ · /,
+    /\*\*The first pods are open\.\*\* 6 people placed, 0 still waiting\.\nPod 5\d\d: (male|female), (narrow|any) age, 3 members\nPod 5\d\d: /,
   );
   assert.doesNotMatch(allPosts(stage.staff), /open-pods/, 'staff are not asked to do anything');
 
@@ -130,12 +130,15 @@ test('the first pods open by themselves when the launch number signs up, and eac
   assert.doesNotMatch(card.content, /Dusty Owl/, 'the other pod is not shown');
   assert.match(card.content, /up to 1:00/);
   assert.match(card.content, /front desk/);
-  assert.match(card.content, /^\*\*Pod: [A-Z][a-z]+ [A-Z][A-Za-z ]+\*\*\n/, 'the card is headed by the pod name');
-  assert.match(lastPost(room), /\*\*Pod: .+ is open\.\*\*/);
+  assert.match(card.content, /^\*\*Pod 5\d\d\*\*\n/, 'the card is headed by the pod number');
+  assert.match(lastPost(room), /\*\*Pod 5\d\d is open\.\*\*/);
   assert.doesNotMatch(allPosts(room), /Waiting room/, 'the waiting count is cleared');
 
   // The room takes the pod's name, and pod-mates' rooms share it while the other pod's differs.
-  assert.match(room.name, /^pod-[a-z]+(-[a-z]+)+$/);
+  assert.match(room.name, /^pod-5\d\d$/);
+  assert.equal(room.topic, `Pod ${room.name.slice(4)}`, "the number is also the room's description");
+  const number = Number(room.name.slice(4));
+  assert.ok(number >= 520 && number <= 599);
   assert.equal((await podRoomOf(stage, 'u2')).name, room.name);
   assert.notEqual((await podRoomOf(stage, 'u4')).name, room.name);
   assert.equal(server.named('waiting-room').length, 0);
@@ -182,9 +185,14 @@ test('typed messages and over-long notes are removed and never relayed', async (
   assert.equal(long.removed, true);
   assert.match(lastPost(mine), /That note was 1:01\. The limit is 1:00/);
 
-  const staffInRoom = server.message('admin', mine);
-  await handleRoomMessage(staffInRoom, db);
-  assert.equal(staffInRoom.removed, false, 'staff looking into a room are left alone');
+  // Staff can see every room. Anything they post in one is removed too, even a voice note.
+  const staffText = server.message('admin', mine);
+  await handleRoomMessage(staffText, db);
+  assert.equal(staffText.removed, true);
+  assert.match(lastPost(mine), /Only the member this room belongs to can post here/);
+  const staffVoice = server.message('admin', mine, { voiceSeconds: 5 });
+  await handleRoomMessage(staffVoice, db);
+  assert.equal(staffVoice.removed, true);
 
   assert.equal(heard(await podRoomOf(stage, 'u1')), relayedBefore);
 });
@@ -247,7 +255,7 @@ test('someone who comes back to the server gets fresh rooms and takes the free s
   await handleJoin(server.join('u3'), db);
   const room = await podRoomOf(stage, 'u3');
   assert.equal(room.name, (await podRoomOf(stage, 'u1')).name);
-  assert.match(lastPost(room), /Welcome to Pod: .+joining a pod that is already talking/);
+  assert.match(lastPost(room), /Welcome to Pod 5\d\d\.\*\* You are joining a pod that is already talking/);
   assert.match(podCard(room)?.content ?? '', /Coral Finch\*\* \(you\)/);
   assert.match(lastPost(await podRoomOf(stage, 'u1')), /\*\*Coral Finch\*\* has joined your pod/);
   assert.match(allPosts(await deskOf(stage, 'u3')), /Front desk/);
@@ -275,8 +283,8 @@ test('after launch, new sign-ups wait until there are enough for a pod, which th
   assert.match(room.name, /^pod-/);
   // The order of names on a card carries no meaning.
   for (const name of ['Gold Wren', 'Hazel Moth', 'Ivory Lark']) assert.match(podCard(room)?.content ?? '', new RegExp(name));
-  assert.match(lastPost(room), /\*\*Pod: .+ is open\.\*\*/);
-  assert.match(lastPost(stage.staff), /Opened from the waiting room:\nPod \d+ · .+: male, (narrow|any) age, 3 members/);
+  assert.match(lastPost(room), /\*\*Pod 5\d\d is open\.\*\*/);
+  assert.match(lastPost(stage.staff), /Opened from the waiting room:\nPod 5\d\d: male, (narrow|any) age, 3 members/);
 });
 
 test('two people signing up at the same moment are not both given the one free seat', async () => {

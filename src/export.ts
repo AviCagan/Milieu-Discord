@@ -32,7 +32,8 @@ export interface PilotExport {
 
 /**
  * Everything the pilot has recorded about its members, as two spreadsheets. Members appear
- * under their nicknames; nothing in either file names a Discord account.
+ * under their nicknames; nothing in either file names a Discord account. A pod's number can
+ * be used again after it closes, so `pod_id`, which never repeats, is given beside it.
  */
 export async function buildExport(db: Db, guildId: string): Promise<PilotExport> {
   const forms = new Map<string, { fixed: Cell[]; values: Map<string, number>; answeredAt: Date }>();
@@ -60,13 +61,13 @@ export async function buildExport(db: Db, guildId: string): Promise<PilotExport>
       Number(a.fixed[3] ?? 0) - Number(b.fixed[3] ?? 0),
   );
   const answers = toCsv(
-    ['nickname', 'form', 'week', 'pod', 'pod_name', ...questions, 'answered_on'],
+    ['nickname', 'form', 'week', 'pod_id', 'pod_number', ...questions, 'answered_on'],
     ordered.map((form) => [...form.fixed, ...questions.map((question) => form.values.get(question) ?? null), day(form.answeredAt)]),
   );
 
   const members = toCsv(
     [
-      'nickname', 'gender', 'age_range', 'interests', 'signed_up_on', 'status', 'pod', 'pod_name', 'pod_kind', 'pod_ages',
+      'nickname', 'gender', 'age_range', 'interests', 'signed_up_on', 'status', 'pod_id', 'pod_number', 'pod_kind', 'pod_ages',
       'voice_notes', 'audio_seconds', 'last_note_on',
     ],
     (await exportMembers(db, guildId)).map((member) => [

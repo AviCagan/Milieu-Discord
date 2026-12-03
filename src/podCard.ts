@@ -3,7 +3,6 @@ import type { Db } from './db/client.js';
 import { podName, podRoster, setCardMessage, setWaitingMessage, type PodMate } from './db/store.js';
 import { podChannelName, podTitle } from './podNames.js';
 import { fetchRoom } from './rooms.js';
-import { BLOCK_EMOJI } from './safety.js';
 import { formatDuration } from './voice.js';
 
 /** The pinned message that shows a member who is in their pod and when each last spoke. */
@@ -25,15 +24,14 @@ export function renderPodCard(
     '',
     `Hold the microphone button to record a voice note of up to ${formatDuration(noteCapSeconds)}. ` +
       'Everyone above hears it, and you hear theirs here. Typed messages are removed.',
-    `React to a note with ${BLOCK_EMOJI} to stop hearing that person. Nobody in your pod sees it.`,
-    'To report someone, use your front desk.',
+    'How to react to a note, mute someone or report someone is pinned at your front desk.',
   ].join('\n');
 }
 
 /**
  * Bring every member's pod card up to date. A member seeing their pod for the first time has
- * their waiting room turned into the pod's room: it takes the pod's name, the waiting count
- * goes, and the card is posted and pinned.
+ * their waiting room turned into the pod's room: it takes the pod's number as its name and
+ * description, the waiting count goes, and the card is posted and pinned.
  */
 export async function refreshPodCards(guild: Guild, db: Db, podId: number, noteCapSeconds: number): Promise<void> {
   const name = await podName(db, podId);
@@ -48,7 +46,10 @@ export async function refreshPodCards(guild: Guild, db: Db, podId: number, noteC
         const edited = await room.messages.edit(mate.cardMessageId, card).catch(() => null);
         if (edited) return;
       }
-      if (room.name !== podChannelName(name)) await room.setName(podChannelName(name)).catch(() => undefined);
+      // One edit for both, because Discord allows a channel only two of these in ten minutes.
+      if (room.name !== podChannelName(name) || room.topic !== podTitle(name)) {
+        await room.edit({ name: podChannelName(name), topic: podTitle(name) }).catch(() => undefined);
+      }
       if (mate.waitingMessageId) {
         await room.messages.delete(mate.waitingMessageId).catch(() => undefined);
         await setWaitingMessage(db, mate.memberId, null);

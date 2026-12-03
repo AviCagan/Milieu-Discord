@@ -145,7 +145,7 @@ test('after five days of silence a member is moved to a waiting room and given t
   assert.deepEqual(server.rolesOf('a'), []);
 
   assert.match(allPosts(await podRoomOf(stage, 'a')), /\*\*Coral Finch\*\* has gone quiet and is no longer in your pod/);
-  assert.match(allPosts(stage.staff), /\*\*Coral Finch\*\* was moved from pod \d+ \(.+\) to the waiting room as inactive/);
+  assert.match(allPosts(stage.staff), /\*\*Coral Finch\*\* was moved from Pod 5\d\d to the waiting room as inactive/);
 });
 
 test('the freed seat goes to someone who was waiting, and the inactive member is not counted as waiting', async () => {
@@ -154,7 +154,7 @@ test('the freed seat goes to someone who was waiting, and the inactive member is
   // The newcomer sees the pod and is asked to say hello; the others are told who joined.
   const newcomer = await podRoomOf(stage, 'd');
   assert.match(podCard(newcomer)?.content ?? '', /Dusty Owl\*\* \(you\)/);
-  assert.match(lastPost(newcomer), /Welcome to Pod: .+joining a pod that is already talking/);
+  assert.match(lastPost(newcomer), /Welcome to Pod 5\d\d\.\*\* You are joining a pod that is already talking/);
   assert.equal(newcomer.name, (await podRoomOf(stage, 'a')).name, "the newcomer's room takes the pod's name");
   assert.doesNotMatch(allPosts(newcomer), /Waiting room/);
   assert.match(lastPost(await podRoomOf(stage, 'a')), /\*\*Dusty Owl\*\* has joined your pod/);
@@ -201,9 +201,12 @@ test('once pods are open, a full waiting room becomes a new pod by itself', asyn
   assert.deepEqual(await nicknames(secondPod), ['Fern Otter', 'Gold Wren', 'Hazel Moth']);
   const room = await podRoomOf(stage, 'f');
   assert.equal(room.name, podChannelName(await podName(db, secondPod)));
-  assert.match(lastPost(room), /\*\*Pod: .+ is open\.\*\*/);
+  assert.match(lastPost(room), /\*\*Pod 5\d\d is open\.\*\*/);
   assert.ok(podCard(room)?.pinned);
-  assert.match(allPosts(stage.staff), new RegExp(`Opened from the waiting room:\\nPod ${secondPod} · .+: female, (narrow|any) age, 3 members`));
+  assert.match(
+    allPosts(stage.staff),
+    new RegExp(`Opened from the waiting room:\\nPod ${await podName(db, secondPod)}: female, (narrow|any) age, 3 members`),
+  );
   assert.deepEqual(await counts(db, server.id), { signedUp: 6, waiting: 0, seated: 6, pods: 2 });
 });
 
@@ -222,6 +225,7 @@ test('two pods that have shrunk and together make one full pod are combined unde
 
   await removeBlocks(db, await idOf('c'), await idOf('g'));
   const oldName = (await podRoomOf(stage, 'g')).name;
+  const oldNumbers = [await podName(db, firstPod), await podName(db, secondPod)];
   await settlePods(guild, db, 7);
 
   const combined = (await podOf('c')) ?? 0;
@@ -234,14 +238,16 @@ test('two pods that have shrunk and together make one full pod are combined unde
     const room = await podRoomOf(stage, userId);
     assert.equal(room.name, podChannelName(name));
     assert.notEqual(room.name, oldName);
-    assert.match(lastPost(room), new RegExp(`Your pod has joined with another to make Pod: ${name}`));
-    const cards = room.visible.filter((post) => post.pinned && post.content.startsWith('**Pod: '));
+    assert.equal(room.topic, `Pod ${name}`);
+    assert.match(lastPost(room), new RegExp(`Your pod has joined with another to make Pod ${name}\\.`));
+    const cards = room.visible.filter((post) => post.pinned && post.content.startsWith('**Pod '));
     assert.equal(cards.length, 1, 'the old pod card is replaced by the new one');
     // The order of names on a card carries no meaning.
     for (const mate of ['Coral Finch', 'Gold Wren', 'Hazel Moth']) assert.match(cards[0]?.content ?? '', new RegExp(mate));
   }
   assert.equal(heard(await podRoomOf(stage, 'h')), kept, 'everyone keeps their room and what they had heard');
-  assert.match(allPosts(stage.staff), new RegExp(`Pods ${firstPod} and ${secondPod} were combined into pod ${combined} \\(${name}\\)`));
+  assert.ok(!oldNumbers.includes(name), 'the combined pod has a number of its own');
+  assert.match(allPosts(stage.staff), new RegExp(`Pods ${oldNumbers[0]} and ${oldNumbers[1]} were combined into Pod ${name}\\.`));
 
   // Notes now pass between people who started in different pods.
   await speak('c');

@@ -259,6 +259,15 @@ const MIGRATIONS: { name: string; statements: string[] }[] = [
       `alter table pods add column last_reminder_week integer not null default 0`,
     ],
   },
+  {
+    name: '011_pod_numbers',
+    statements: [
+      // A pod is now known by a number from a small range, so a number is free again once its
+      // pod has closed. Only open pods need to differ.
+      `drop index pods_name`,
+      `create unique index pods_open_name on pods (guild_id, lower(name)) where closed_at is null`,
+    ],
+  },
 ];
 
 export async function migrate(db: Db): Promise<string[]> {
