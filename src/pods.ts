@@ -1,7 +1,16 @@
 import type { Guild } from 'discord.js';
 import type { Db } from './db/client.js';
-import { counts, createPods, podRoster, waitingMembers, type CreatedPod, type Member } from './db/store.js';
-import { matchPods, type Candidate } from './matching.js';
+import {
+  counts,
+  createPods,
+  podRoster,
+  podsWithSpace,
+  seatMember,
+  waitingMembers,
+  type CreatedPod,
+  type Member,
+} from './db/store.js';
+import { matchPods, pickReplacement, type Candidate } from './matching.js';
 import { refreshPodCards } from './podCard.js';
 import { fetchRoom } from './rooms.js';
 import type { Settings } from './settings.js';
@@ -51,4 +60,36 @@ export function describeOpened(pods: CreatedPod[]): string {
   return pods
     .map((pod) => `Pod ${pod.podId}: ${pod.genderRecipe}, ${pod.ageRecipe} age, ${pod.memberIds.length} members`)
     .join('\n');
+}
+
+const JOINING =
+  '**Your pod is open.** You are joining a pod that is already talking. Say hello with a voice note: who are you, and what made you want to join?';
+
+/**
+ * Give freed seats to people on the waiting list. Each seat goes to the best fit who suits the
+ * pod's kind and has not sat in that pod before. Returns how many seats were filled.
+ */
+export async function fillOpenSeats(guild: Guild, db: Db, settings: Settings): Promise<number> {
+  let filled = 0;
+  for (const pod of await podsWithSpace(db, guild.id)) {
+    for (let seat = 0; seat < pod.free; seat += 1) {
+      const waiting = (await waitingMembers(db, guild.id)).flatMap((member) => toCandidate(member) ?? []);
+      const newcomer = pickReplacement(pod, waiting, new Set(pod.everSeated));
+      if (!newcomer) break;
+      await seatMember(db, pod.podId, newcomer.id);
+      pod.members.push(newcomer);
+      pod.everSeated.push(newcomer.id);
+      filled += 1;
+
+      await refreshPodCards(guild, db, pod.podId, settings.noteCapSeconds);
+      const roster = await podRoster(db, pod.podId);
+      const name = roster.find((mate) => mate.memberId === newcomer.id)?.podName;
+      for (const mate of roster) {
+        const room = await fetchRoom(guild, mate.roomChannelId);
+        const text = mate.memberId === newcomer.id ? JOINING : `**${name}** has joined your pod.`;
+        await room?.send({ content: text, allowedMentions: { parse: [] } }).catch(() => undefined);
+      }
+    }
+  }
+  return filled;
 }

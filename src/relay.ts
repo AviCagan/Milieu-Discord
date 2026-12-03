@@ -1,17 +1,14 @@
-import {
-  AttachmentBuilder,
-  MessageFlags,
-  type Client,
-  type Message,
-  type MessageReaction,
-  type PartialMessageReaction,
-  type PartialUser,
-  type TextChannel,
-  type User,
-  type Webhook,
+import type {
+  Client,
+  Message,
+  MessageReaction,
+  PartialMessageReaction,
+  PartialUser,
+  User,
 } from 'discord.js';
 import type { Db } from './db/client.js';
 import {
+  blockedWith,
   getGuildSettings,
   memberByRoom,
   openSeat,
@@ -20,23 +17,12 @@ import {
   recordNote,
   type NoteCopy,
 } from './db/store.js';
+import { memberSpoke } from './habit.js';
 import { refreshPodCards } from './podCard.js';
 import { avatarUrl } from './podNames.js';
 import { fetchRoom } from './rooms.js';
 import { exceedsCap, formatDuration, isVoiceNote, noteInfo } from './voice.js';
-
-// One webhook per room, created on first use. Tokens stay in memory and are never stored.
-const webhooks = new Map<string, Webhook>();
-
-async function webhookFor(room: TextChannel): Promise<Webhook> {
-  const cached = webhooks.get(room.id);
-  if (cached) return cached;
-  const existing = await room.fetchWebhooks();
-  const mine = existing.find((hook) => hook.owner?.id === room.client.user.id && hook.token !== null);
-  const hook = mine ?? (await room.createWebhook({ name: 'pod relay' }));
-  webhooks.set(room.id, hook);
-  return hook;
-}
+import { download, sendVoiceNote } from './webhooks.js';
 
 const NOTICE_LIFETIME_MS = 12_000;
 
@@ -45,12 +31,6 @@ async function notice(message: Message<true>, text: string): Promise<void> {
   const sent = await message.channel.send({ content: text, allowedMentions: { parse: [] } });
   // unref: a pending clean-up must not keep the process alive at shutdown.
   setTimeout(() => void sent.delete().catch(() => undefined), NOTICE_LIFETIME_MS).unref();
-}
-
-async function download(url: string): Promise<Buffer> {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error(`Could not download the note (HTTP ${response.status}).`);
-  return Buffer.from(await response.arrayBuffer());
 }
 
 /**
@@ -98,8 +78,11 @@ export async function handleRoomMessage(message: Message, db: Db): Promise<void>
   }
 
   const roster = await podRoster(db, seat.podId);
-  const targets = roster.filter((mate) => mate.memberId !== member.id && mate.roomChannelId !== null);
-  const audio = await download(info.url);
+  const blocked = await blockedWith(db, member.id);
+  const targets = roster.filter(
+    (mate) => mate.memberId !== member.id && mate.roomChannelId !== null && !blocked.has(mate.memberId),
+  );
+  const audio = { data: await download(info.url), durationSeconds: info.durationSeconds, waveform: info.waveform };
   const identity = { username: member.podName, avatarURL: avatarUrl(member.avatar) };
 
   // A failure in one room must not stop the note reaching the others.
@@ -107,18 +90,7 @@ export async function handleRoomMessage(message: Message, db: Db): Promise<void>
     targets.map(async (mate): Promise<NoteCopy> => {
       const room = await fetchRoom(message.guild, mate.roomChannelId);
       if (!room) throw new Error(`Room for member ${mate.memberId} is missing.`);
-      const sent = await (
-        await webhookFor(room)
-      ).send({
-        ...identity,
-        files: [
-          new AttachmentBuilder(audio, { name: 'voice-message.ogg' })
-            .setDuration(info.durationSeconds)
-            .setWaveform(info.waveform),
-        ],
-        flags: MessageFlags.IsVoiceMessage,
-      });
-      return { channelId: room.id, messageId: sent.id };
+      return { channelId: room.id, messageId: await sendVoiceNote(room, identity, audio) };
     }),
   );
   const delivered = outcomes.flatMap((outcome) => (outcome.status === 'fulfilled' ? [outcome.value] : []));
@@ -137,6 +109,9 @@ export async function handleRoomMessage(message: Message, db: Db): Promise<void>
     },
     [{ channelId: message.channelId, messageId: message.id }, ...delivered],
   );
+
+  // Speaking again clears any nudges, the inactive mark and an open replace vote.
+  await memberSpoke(message.guild, db, seat.seatId);
 
   if (targets.length > 0 && delivered.length === 0) {
     await notice(message, 'That note could not be delivered. Please try again in a moment.');
@@ -159,8 +134,4 @@ export async function mirrorReaction(
     // The mirrored reaction is the bot's own, so it shows without saying who left it.
     await channel.messages.react(copy.messageId, reaction.emoji.name).catch(() => undefined);
   }
-}
-
-export function forgetWebhook(channelId: string): void {
-  webhooks.delete(channelId);
 }

@@ -207,8 +207,8 @@ export async function createPods(tx: Db, guildId: string, planned: PlannedPod[])
   const created: CreatedPod[] = [];
   for (const pod of planned) {
     const [row] = await tx.query<{ id: number }>(
-      'insert into pods (guild_id, gender_recipe, age_recipe) values ($1, $2, $3) returning id',
-      [guildId, pod.genderRecipe, pod.ageRecipe],
+      'insert into pods (guild_id, gender_recipe, age_recipe, size) values ($1, $2, $3, $4) returning id',
+      [guildId, pod.genderRecipe, pod.ageRecipe, pod.members.length],
     );
     if (!row) throw new Error('Could not create a pod.');
     for (const member of pod.members) {
@@ -251,6 +251,8 @@ export interface PodMate {
   roomChannelId: string | null;
   cardMessageId: string | null;
   lastNoteAt: Date | null;
+  /** Set once the member has gone a week without a note. */
+  inactive: boolean;
 }
 
 export async function podRoster(db: Db, podId: number): Promise<PodMate[]> {
@@ -262,8 +264,10 @@ export async function podRoster(db: Db, podId: number): Promise<PodMate[]> {
     room_channel_id: string | null;
     card_message_id: string | null;
     last_note_at: Date | string | null;
+    inactive: boolean;
   }>(
     `select s.id as seat_id, m.id as member_id, m.pod_name, m.avatar, m.room_channel_id, s.card_message_id,
+       s.inactive_since is not null as inactive,
        (select max(n.sent_at) from notes n where n.seat_id = s.id) as last_note_at
      from seats s join members m on m.id = s.member_id
      where s.pod_id = $1 and s.left_at is null
@@ -278,6 +282,7 @@ export async function podRoster(db: Db, podId: number): Promise<PodMate[]> {
     roomChannelId: row.room_channel_id,
     cardMessageId: row.card_message_id,
     lastNoteAt: row.last_note_at === null ? null : new Date(row.last_note_at),
+    inactive: row.inactive,
   }));
 }
 
@@ -329,13 +334,13 @@ export async function otherCopies(db: Db, messageId: string): Promise<NoteCopy[]
 
 export async function saveAnswer(
   db: Db,
-  answer: { memberId: number; survey: string; period: number; question: string; value: number },
+  answer: { memberId: number; survey: string; period: number; question: string; value: number; podId?: number },
 ): Promise<void> {
   await db.query(
-    `insert into answers (member_id, survey, period, question, value) values ($1, $2, $3, $4, $5)
+    `insert into answers (member_id, survey, period, question, value, pod_id) values ($1, $2, $3, $4, $5, $6)
      on conflict (member_id, survey, period, question)
-     do update set value = excluded.value, answered_at = now()`,
-    [answer.memberId, answer.survey, answer.period, answer.question, answer.value],
+     do update set value = excluded.value, pod_id = excluded.pod_id, answered_at = now()`,
+    [answer.memberId, answer.survey, answer.period, answer.question, answer.value, answer.podId ?? null],
   );
 }
 
@@ -398,4 +403,447 @@ export async function podActivity(db: Db, guildId: string, now: Date): Promise<P
     activeLast7Days: row.active_7d,
     lastNoteAt: row.last_note_at === null ? null : new Date(row.last_note_at),
   }));
+}
+
+// ---- Freed seats ----
+
+export interface PodWithSpace {
+  podId: number;
+  genderRecipe: GenderRecipe;
+  ageRecipe: AgeRecipe;
+  /** Seats still to fill. */
+  free: number;
+  /** Who is seated now, as the matcher sees them. */
+  members: { id: number; gender: Gender; ageBand: number; interests: string[] }[];
+  /** Everyone who has ever sat in this pod; they are not offered the seat again. */
+  everSeated: number[];
+}
+
+/** Open pods that have fewer members than seats, oldest pod first. */
+export async function podsWithSpace(db: Db, guildId: string): Promise<PodWithSpace[]> {
+  const pods = await db.query<{ id: number; gender_recipe: GenderRecipe; age_recipe: AgeRecipe; size: number }>(
+    `select p.id, p.gender_recipe, p.age_recipe, p.size from pods p
+     where p.guild_id = $1 and p.closed_at is null
+       and (select count(*) from seats s where s.pod_id = p.id and s.left_at is null) < p.size
+     order by p.id`,
+    [guildId],
+  );
+  const result: PodWithSpace[] = [];
+  for (const pod of pods) {
+    const seats = await db.query<{
+      member_id: number;
+      open: boolean;
+      gender: Gender;
+      age_band: number;
+      interests: string[];
+    }>(
+      `select s.member_id, s.left_at is null as open, m.gender, m.age_band, m.interests
+       from seats s join members m on m.id = s.member_id where s.pod_id = $1`,
+      [pod.id],
+    );
+    const members = seats
+      .filter((seat) => seat.open)
+      .map((seat) => ({ id: seat.member_id, gender: seat.gender, ageBand: seat.age_band, interests: seat.interests }));
+    result.push({
+      podId: pod.id,
+      genderRecipe: pod.gender_recipe,
+      ageRecipe: pod.age_recipe,
+      free: pod.size - members.length,
+      members,
+      everSeated: seats.map((seat) => seat.member_id),
+    });
+  }
+  return result;
+}
+
+export async function seatMember(db: Db, podId: number, memberId: number): Promise<void> {
+  await db.query('insert into seats (pod_id, member_id) values ($1, $2)', [podId, memberId]);
+}
+
+// ---- Quiet members ----
+
+export interface SeatActivity {
+  seatId: number;
+  podId: number;
+  memberId: number;
+  podName: string;
+  roomChannelId: string | null;
+  /** The later of joining the pod and the last note sent in it. */
+  lastActiveAt: Date;
+  nudgesSent: number;
+  inactive: boolean;
+  voteOpen: boolean;
+  /** When this seat's most recent vote closed or will close. */
+  lastVoteClosesAt: Date | null;
+}
+
+export async function seatActivity(db: Db, guildId: string): Promise<SeatActivity[]> {
+  const rows = await db.query<{
+    seat_id: number;
+    pod_id: number;
+    member_id: number;
+    pod_name: string;
+    room_channel_id: string | null;
+    last_active_at: Date | string;
+    nudges_sent: number;
+    inactive: boolean;
+    vote_open: boolean;
+    last_vote_closes_at: Date | string | null;
+  }>(
+    `select s.id as seat_id, s.pod_id, s.member_id, m.pod_name, m.room_channel_id, s.nudges_sent,
+       s.inactive_since is not null as inactive,
+       greatest(s.joined_at, coalesce((select max(n.sent_at) from notes n where n.seat_id = s.id), s.joined_at)) as last_active_at,
+       exists (select 1 from votes v where v.seat_id = s.id and v.outcome is null) as vote_open,
+       (select max(v.closes_at) from votes v where v.seat_id = s.id) as last_vote_closes_at
+     from seats s join members m on m.id = s.member_id join pods p on p.id = s.pod_id
+     where p.guild_id = $1 and p.closed_at is null and s.left_at is null
+     order by s.id`,
+    [guildId],
+  );
+  return rows.map((row) => ({
+    seatId: row.seat_id,
+    podId: row.pod_id,
+    memberId: row.member_id,
+    podName: row.pod_name,
+    roomChannelId: row.room_channel_id,
+    lastActiveAt: new Date(row.last_active_at),
+    nudgesSent: row.nudges_sent,
+    inactive: row.inactive,
+    voteOpen: row.vote_open,
+    lastVoteClosesAt: row.last_vote_closes_at === null ? null : new Date(row.last_vote_closes_at),
+  }));
+}
+
+export async function setNudgesSent(db: Db, seatId: number, count: number): Promise<void> {
+  await db.query('update seats set nudges_sent = $2 where id = $1', [seatId, count]);
+}
+
+export async function markInactive(db: Db, seatId: number, now: Date): Promise<void> {
+  await db.query('update seats set inactive_since = $2 where id = $1', [seatId, now]);
+}
+
+/** A note was sent: forget any nudges and the inactive mark. Returns true if there was anything to forget. */
+export async function clearQuiet(db: Db, seatId: number): Promise<boolean> {
+  const rows = await db.query(
+    `update seats set nudges_sent = 0, inactive_since = null
+     where id = $1 and (nudges_sent > 0 or inactive_since is not null) returning id`,
+    [seatId],
+  );
+  return rows.length > 0;
+}
+
+// ---- Replace votes ----
+
+export async function openVote(db: Db, seatId: number, now: Date, closesAt: Date): Promise<number> {
+  const [row] = await db.query<{ id: number }>(
+    'insert into votes (seat_id, opened_at, closes_at) values ($1, $2, $3) returning id',
+    [seatId, now, closesAt],
+  );
+  if (!row) throw new Error('Could not open the vote.');
+  return row.id;
+}
+
+export async function addBallot(db: Db, voteId: number, memberId: number, copy: NoteCopy): Promise<void> {
+  await db.query('insert into ballots (vote_id, member_id, channel_id, message_id) values ($1, $2, $3, $4)', [
+    voteId,
+    memberId,
+    copy.channelId,
+    copy.messageId,
+  ]);
+}
+
+/** Record a choice. Returns false if the vote is over or this member has no ballot in it. */
+export async function castBallot(db: Db, voteId: number, memberId: number, choice: 'keep' | 'replace'): Promise<boolean> {
+  const rows = await db.query(
+    `update ballots set choice = $3
+     where vote_id = $1 and member_id = $2
+       and exists (select 1 from votes v where v.id = $1 and v.outcome is null)
+     returning member_id`,
+    [voteId, memberId, choice],
+  );
+  return rows.length > 0;
+}
+
+export interface Vote {
+  voteId: number;
+  seatId: number;
+  closesAt: Date;
+  outcome: 'replaced' | 'kept' | 'cancelled' | null;
+  ballots: { memberId: number; channelId: string; messageId: string; choice: 'keep' | 'replace' | null }[];
+}
+
+async function loadVotes(db: Db, where: string, params: unknown[]): Promise<Vote[]> {
+  const votes = await db.query<{ id: number; seat_id: number; closes_at: Date | string; outcome: Vote['outcome'] }>(
+    `select v.id, v.seat_id, v.closes_at, v.outcome from votes v ${where} order by v.id`,
+    params,
+  );
+  const result: Vote[] = [];
+  for (const vote of votes) {
+    const ballots = await db.query<{ member_id: number; channel_id: string; message_id: string; choice: 'keep' | 'replace' | null }>(
+      'select member_id, channel_id, message_id, choice from ballots where vote_id = $1 order by member_id',
+      [vote.id],
+    );
+    result.push({
+      voteId: vote.id,
+      seatId: vote.seat_id,
+      closesAt: new Date(vote.closes_at),
+      outcome: vote.outcome,
+      ballots: ballots.map((ballot) => ({
+        memberId: ballot.member_id,
+        channelId: ballot.channel_id,
+        messageId: ballot.message_id,
+        choice: ballot.choice,
+      })),
+    });
+  }
+  return result;
+}
+
+export async function getVote(db: Db, voteId: number): Promise<Vote | undefined> {
+  return (await loadVotes(db, 'where v.id = $1', [voteId]))[0];
+}
+
+export async function openVoteForSeat(db: Db, seatId: number): Promise<Vote | undefined> {
+  return (await loadVotes(db, 'where v.seat_id = $1 and v.outcome is null', [seatId]))[0];
+}
+
+/** Votes still open whose time has run out. */
+export async function expiredVotes(db: Db, guildId: string, now: Date): Promise<Vote[]> {
+  return loadVotes(
+    db,
+    `join seats s on s.id = v.seat_id join pods p on p.id = s.pod_id
+     where p.guild_id = $1 and v.outcome is null and v.closes_at <= $2`,
+    [guildId, now],
+  );
+}
+
+/** Settle a vote. Returns false if it was already settled, so it is never acted on twice. */
+export async function closeVote(db: Db, voteId: number, outcome: NonNullable<Vote['outcome']>): Promise<boolean> {
+  const rows = await db.query('update votes set outcome = $2 where id = $1 and outcome is null returning id', [
+    voteId,
+    outcome,
+  ]);
+  return rows.length > 0;
+}
+
+export async function seatMemberId(db: Db, seatId: number): Promise<{ memberId: number; podId: number } | undefined> {
+  const [row] = await db.query<{ member_id: number; pod_id: number }>(
+    'select member_id, pod_id from seats where id = $1',
+    [seatId],
+  );
+  return row && { memberId: row.member_id, podId: row.pod_id };
+}
+
+export async function memberById(db: Db, memberId: number): Promise<Member | undefined> {
+  const [row] = await db.query<MemberRow>('select * from members where id = $1', [memberId]);
+  return row && toMember(row);
+}
+
+// ---- Prompts ----
+
+export interface Prompt {
+  id: number;
+  guildId: string;
+  /** Null sends to every pod. */
+  podId: number | null;
+  body: string | null;
+  /** Where the staff member's recorded prompt is, for a spoken prompt. */
+  voice: NoteCopy | null;
+}
+
+export async function addPrompt(
+  db: Db,
+  prompt: Omit<Prompt, 'id'> & { sendAt: Date; createdBy: string },
+): Promise<number> {
+  const [row] = await db.query<{ id: number }>(
+    `insert into prompts (guild_id, pod_id, body, voice_channel_id, voice_message_id, send_at, created_by)
+     values ($1, $2, $3, $4, $5, $6, $7) returning id`,
+    [
+      prompt.guildId,
+      prompt.podId,
+      prompt.body,
+      prompt.voice?.channelId ?? null,
+      prompt.voice?.messageId ?? null,
+      prompt.sendAt,
+      prompt.createdBy,
+    ],
+  );
+  if (!row) throw new Error('Could not save the prompt.');
+  return row.id;
+}
+
+export async function duePrompts(db: Db, guildId: string, now: Date): Promise<Prompt[]> {
+  const rows = await db.query<{
+    id: number;
+    guild_id: string;
+    pod_id: number | null;
+    body: string | null;
+    voice_channel_id: string | null;
+    voice_message_id: string | null;
+  }>('select * from prompts where guild_id = $1 and sent_at is null and send_at <= $2 order by send_at, id', [
+    guildId,
+    now,
+  ]);
+  return rows.map((row) => ({
+    id: row.id,
+    guildId: row.guild_id,
+    podId: row.pod_id,
+    body: row.body,
+    voice:
+      row.voice_channel_id && row.voice_message_id
+        ? { channelId: row.voice_channel_id, messageId: row.voice_message_id }
+        : null,
+  }));
+}
+
+/** Claim a prompt for sending. Returns false if it was already sent, so it never goes out twice. */
+export async function markPromptSent(db: Db, promptId: number, now: Date): Promise<boolean> {
+  const rows = await db.query('update prompts set sent_at = $2 where id = $1 and sent_at is null returning id', [
+    promptId,
+    now,
+  ]);
+  return rows.length > 0;
+}
+
+export async function setPromptReach(db: Db, promptId: number, roomsReached: number): Promise<void> {
+  await db.query('update prompts set rooms_reached = $2 where id = $1', [promptId, roomsReached]);
+}
+
+/** The rooms of everyone seated in one pod, or in every open pod. */
+export async function seatedRooms(db: Db, guildId: string, podId: number | null): Promise<string[]> {
+  const rows = await db.query<{ room_channel_id: string }>(
+    `select m.room_channel_id from seats s
+     join members m on m.id = s.member_id join pods p on p.id = s.pod_id
+     where p.guild_id = $1 and p.closed_at is null and s.left_at is null
+       and m.room_channel_id is not null and ($2::int is null or p.id = $2::int)
+     order by p.id, s.id`,
+    [guildId, podId],
+  );
+  return rows.map((row) => row.room_channel_id);
+}
+
+export async function podExists(db: Db, guildId: string, podId: number): Promise<boolean> {
+  const rows = await db.query('select 1 from pods where guild_id = $1 and id = $2 and closed_at is null', [guildId, podId]);
+  return rows.length > 0;
+}
+
+// ---- Check-ins ----
+
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Open pods that have passed into a new week since their last check-in went out. */
+export async function podsDueCheckin(db: Db, guildId: string, now: Date): Promise<{ podId: number; week: number }[]> {
+  const pods = await db.query<{ id: number; opened_at: Date | string; last_checkin_week: number }>(
+    'select id, opened_at, last_checkin_week from pods where guild_id = $1 and closed_at is null order by id',
+    [guildId],
+  );
+  return pods
+    .map((pod) => ({
+      podId: pod.id,
+      week: Math.floor((now.getTime() - new Date(pod.opened_at).getTime()) / WEEK_MS),
+      last: pod.last_checkin_week,
+    }))
+    .filter((pod) => pod.week > pod.last)
+    .map(({ podId, week }) => ({ podId, week }));
+}
+
+export async function setCheckinWeek(db: Db, podId: number, week: number): Promise<void> {
+  await db.query('update pods set last_checkin_week = $2 where id = $1', [podId, week]);
+}
+
+export interface CheckinSummary {
+  podId: number;
+  week: number;
+  /** How many members answered. */
+  answered: number;
+  /** Average score, 1 to 5, for each question. */
+  averages: Record<string, number>;
+}
+
+/** Each open pod's most recent weekly check-in, averaged across the members who answered. */
+export async function latestCheckins(db: Db, guildId: string): Promise<CheckinSummary[]> {
+  const rows = await db.query<{ pod_id: number; week: number; question: string; average: number; answered: number }>(
+    `select a.pod_id, a.period as week, a.question, avg(a.value)::float8 as average, count(*)::int as answered
+     from answers a join pods p on p.id = a.pod_id
+     where p.guild_id = $1 and p.closed_at is null and a.survey = 'weekly'
+       and a.period = (select max(b.period) from answers b where b.pod_id = a.pod_id and b.survey = 'weekly')
+     group by a.pod_id, a.period, a.question
+     order by a.pod_id, a.question`,
+    [guildId],
+  );
+  const summaries = new Map<number, CheckinSummary>();
+  for (const row of rows) {
+    const summary = summaries.get(row.pod_id) ?? { podId: row.pod_id, week: row.week, answered: 0, averages: {} };
+    summary.answered = Math.max(summary.answered, row.answered);
+    summary.averages[row.question] = Number(row.average);
+    summaries.set(row.pod_id, summary);
+  }
+  return [...summaries.values()];
+}
+
+// ---- Report and block ----
+
+export interface NoteSource {
+  noteId: number;
+  podId: number;
+  senderId: number;
+  senderPodName: string;
+}
+
+/** Which note a message is a copy of, and who sent it. */
+export async function noteByCopy(db: Db, messageId: string): Promise<NoteSource | undefined> {
+  const [row] = await db.query<{ id: number; pod_id: number; member_id: number; pod_name: string }>(
+    `select n.id, n.pod_id, n.member_id, m.pod_name
+     from note_copies c join notes n on n.id = c.note_id join members m on m.id = n.member_id
+     where c.message_id = $1`,
+    [messageId],
+  );
+  return row && { noteId: row.id, podId: row.pod_id, senderId: row.member_id, senderPodName: row.pod_name };
+}
+
+export async function addReport(db: Db, noteId: number, reporterId: number): Promise<void> {
+  await db.query('insert into reports (note_id, reporter_id) values ($1, $2)', [noteId, reporterId]);
+}
+
+/** Returns false if this block already existed. */
+export async function addBlock(db: Db, blockerId: number, blockedId: number): Promise<boolean> {
+  const rows = await db.query(
+    'insert into blocks (blocker_id, blocked_id) values ($1, $2) on conflict do nothing returning blocker_id',
+    [blockerId, blockedId],
+  );
+  return rows.length > 0;
+}
+
+/** Everyone this member must not hear and who must not hear them: a block cuts both ways. */
+export async function blockedWith(db: Db, memberId: number): Promise<Set<number>> {
+  const rows = await db.query<{ other: number }>(
+    `select blocked_id as other from blocks where blocker_id = $1
+     union select blocker_id as other from blocks where blocked_id = $1`,
+    [memberId],
+  );
+  return new Set(rows.map((row) => row.other));
+}
+
+// ---- Closing a pod ----
+
+/** Close a pod and end every seat in it. Returns the members who were seated. */
+export async function closePod(db: Db, guildId: string, podId: number): Promise<Member[] | undefined> {
+  return db.transaction(async (tx) => {
+    const closed = await tx.query(
+      'update pods set closed_at = now() where guild_id = $1 and id = $2 and closed_at is null returning id',
+      [guildId, podId],
+    );
+    if (closed.length === 0) return undefined;
+    const members = await tx.query<MemberRow>(
+      `select m.* from seats s join members m on m.id = s.member_id
+       where s.pod_id = $1 and s.left_at is null order by s.id`,
+      [podId],
+    );
+    await tx.query(
+      `update seats set left_at = now(), left_reason = 'pod closed' where pod_id = $1 and left_at is null`,
+      [podId],
+    );
+    await tx.query(`update votes set outcome = 'cancelled' where outcome is null and seat_id in (select id from seats where pod_id = $1)`, [podId]);
+    return members.map(toMember);
+  });
 }

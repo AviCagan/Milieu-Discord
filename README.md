@@ -11,9 +11,13 @@ Every member gets a private room that only they and the bot can see. They sign u
 - **Sign-up.** A new member's room opens with a form: gender, age range, interests, a pod name and an 18+ box. A colour for their avatar and one baseline question follow.
 - **Matching.** `/pilot open-pods` places the people waiting into pods. Half the pods are single-gender and half mixed, chosen at random. Mixed pods are balanced. Half of each kind aim for a narrow age range.
 - **Pods.** Voice notes are relayed between pod-mates. Typed messages and notes over the limit are removed. Emoji reactions are mirrored. A pinned pod card shows who is in the pod and when each last spoke.
-- **Staff tools.** Sign-ups are announced in the staff channel, a digest of each pod's activity is posted daily, and settings are changed from Discord.
+- **Prompts.** Staff send a typed or recorded prompt to every pod or to one, now or after a delay.
+- **Quiet members.** A member is nudged privately after two and three days without a note. After a week they show as inactive and their pod-mates vote; if all of them vote Replace within two days, the seat goes to the best fit on the waiting list. A note from the member cancels the vote.
+- **Check-ins.** Each pod gets a four-question check-in every week, and staff can post an exit survey.
+- **Report and block.** A member reacts to a note with 🚩 to send it to staff, or 🔇 to stop hearing that person. Neither is shown to the pod.
+- **Staff tools.** Sign-ups, reports and votes are announced in the staff channel, a digest of each pod's activity and check-ins is posted daily, and settings are changed from Discord.
 
-Not built yet: prompts, nudges for quiet members, the inactive status and replace vote, the waiting list filling freed seats, weekly check-ins, Report and block, and the day-14 reshuffle.
+Not built yet: the day-14 "keep" picks. For now staff close a pod that has gone flat with `/pilot close-pod`, and `/pilot open-pods` matches its members again.
 
 ## Set up
 
@@ -21,7 +25,7 @@ You need Node 20 or newer and a Postgres database.
 
 1. In the [Discord Developer Portal](https://discord.com/developers/applications), create an application, open **Bot**, and reset the token to copy it.
 2. On the same page, under **Privileged Gateway Intents**, turn on **Server Members Intent** and **Message Content Intent**.
-3. In the Discord server, make sure no channel is visible to everyone, set the system messages channel to none, and create a private channel for staff.
+3. In the Discord server, make sure no channel is visible to everyone, set the system messages channel to none, and create a private channel for staff. Once the bot has joined (step 5), add it to that channel.
 4. Copy `.env.example` to `.env` and fill it in. For a hosted database, download its CA certificate and set `DATABASE_CA_FILE` to the file's path.
 5. Install, then print the invite link and open it to add the bot to the server:
 
@@ -58,9 +62,12 @@ Only administrators can use these.
 | `/pilot setup` | Sets the staff channel and gives every member a room |
 | `/pilot status` | Shows sign-ups, pods and the current settings |
 | `/pilot open-pods` | Matches the people waiting into pods and opens them |
+| `/pilot prompt` | Sends a prompt to every pod or one. Type it, or record a voice note in the staff channel first and leave the text empty |
+| `/pilot digest` | Shows the activity digest now |
+| `/pilot exit-survey` | Posts the end-of-pilot survey in every seated member's room |
+| `/pilot close-pod` | Closes a pod and puts its members back on the waiting list |
 | `/pilot set` | Changes pod size, the launch number, the voice note limit or the digest hour |
 | `/pilot interests` | Replaces the interests offered on the sign-up form |
-| `/pilot digest` | Shows the activity digest now |
 
 | Setting | Default |
 | --- | --- |
@@ -85,14 +92,19 @@ The tests use an in-process Postgres, so nothing needs installing. To run them a
 
 | File | What it holds |
 | --- | --- |
-| `src/index.ts` | Start-up and event wiring |
+| `src/index.ts` | Start-up, event wiring and the once-a-minute timer |
 | `src/commands.ts` | The `/pilot` staff command |
 | `src/members.ts` | Giving members rooms, and tidying up when they leave |
 | `src/intake.ts` | The welcome message and sign-up form |
-| `src/matching.ts` | Placing people into pods |
-| `src/pods.ts` | Opening the pods the matcher planned |
+| `src/matching.ts` | Placing people into pods, and choosing who takes a freed seat |
+| `src/pods.ts` | Opening the pods the matcher planned, and filling freed seats |
 | `src/relay.ts` | Relaying voice notes and mirroring reactions |
 | `src/podCard.ts` | The pinned pod card |
+| `src/prompts.ts` | Sending prompts |
+| `src/habit.ts` | Nudges, the inactive mark and the replace vote |
+| `src/checkins.ts` | The weekly check-in and the exit survey |
+| `src/safety.ts` | Report and block |
 | `src/staff.ts` | Staff channel messages and the digest |
 | `src/settings.ts` | Settings staff can change, and their limits |
+| `src/webhooks.ts` | Posting a voice note under a pod name |
 | `src/db/` | The database connection, tables and queries |

@@ -285,3 +285,32 @@ export function matchPods(candidates: Candidate[], podSize: number, seed: number
   const seated = new Set(pods.flatMap((pod) => pod.members.map((member) => member.id)));
   return { pods, waiting: candidates.filter((candidate) => !seated.has(candidate.id)) };
 }
+
+/**
+ * Choose who takes a freed seat. The newcomer must fit the pod's kind (the same gender for a
+ * single-gender pod, a still-balanced mix for a mixed one) and is otherwise the best fit by
+ * the same score the matcher uses. `waiting` is in sign-up order, and ties go to the earliest.
+ */
+export function pickReplacement(
+  pod: { genderRecipe: GenderRecipe; ageRecipe: AgeRecipe; members: Candidate[] },
+  waiting: Candidate[],
+  excluded: ReadonlySet<number>,
+): Candidate | null {
+  let best: Candidate | null = null;
+  let bestScore = -Infinity;
+  for (const candidate of waiting) {
+    if (excluded.has(candidate.id)) continue;
+    const members = [...pod.members, candidate];
+    if (pod.genderRecipe === 'mixed') {
+      if (!mixedCountsOk(count(members, 'man'), count(members, 'woman'), count(members, 'other'))) continue;
+    } else if (SINGLE_RECIPE[candidate.gender] !== pod.genderRecipe) {
+      continue;
+    }
+    const score = podScore({ ageRecipe: pod.ageRecipe, members });
+    if (score > bestScore) {
+      best = candidate;
+      bestScore = score;
+    }
+  }
+  return best;
+}

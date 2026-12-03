@@ -73,6 +73,7 @@ const mate = (memberId: number, podName: string, lastNoteAt: Date | null): PodMa
   roomChannelId: `room-${memberId}`,
   cardMessageId: null,
   lastNoteAt,
+  inactive: false,
 });
 
 test('the pod card names everyone, marks the viewer and shows when each last spoke', () => {
@@ -101,11 +102,14 @@ test('the digest gives totals and one line per pod', () => {
         lastNoteAt: null,
       },
     ],
+    [{ podId: 3, week: 2, answered: 4, averages: { active: 3.75, connections: 4 } }],
     '2026-12-10',
   );
   assert.match(digest, /Signed up: 34 · In pods: 30 · Waiting: 4 · Pods: 5/);
   assert.match(digest, /\*\*Pod 3\*\* \(mixed, narrow age\) · 6 seated · 12 notes and 8:40 of audio in 24h/);
   assert.match(digest, /active in 1\/3\/7 days: 4\/5\/6 · no notes yet/);
+  assert.match(digest, /Week 2 check-in, 4 answered: active 3\.8 · connections 4\.0/);
+  assert.doesNotMatch(digest, /under 3 active/);
 });
 
 test('long staff messages are cut at line ends to fit Discord', () => {

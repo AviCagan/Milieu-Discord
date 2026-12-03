@@ -1,4 +1,12 @@
 import { Client, Events, GatewayIntentBits, MessageFlags, Partials, type Guild, type Interaction } from 'discord.js';
+import {
+  CHECKIN_FORM_PREFIX,
+  CHECKIN_PREFIX,
+  EXIT_FORM,
+  EXIT_START,
+  handleSurveyForm,
+  handleSurveyStart,
+} from './checkins.js';
 import { handlePilot, pilotCommand } from './commands.js';
 import { loadConfig } from './config.js';
 import { connect } from './db/client.js';
@@ -14,8 +22,11 @@ import {
   handleIntakeForm,
   handleIntakeStart,
 } from './intake.js';
+import { VOTE_PREFIX, handleVoteButton, runHabitSweep } from './habit.js';
 import { ensureRoom, handleLeave, syncRooms } from './members.js';
+import { sendDuePrompts } from './prompts.js';
 import { handleRoomMessage, mirrorReaction } from './relay.js';
+import { handleSafetyReaction } from './safety.js';
 import { buildDigest, notifyStaff } from './staff.js';
 
 const config = loadConfig();
@@ -54,6 +65,15 @@ async function routeInteraction(interaction: Interaction): Promise<void> {
     await handlePilot(interaction, db);
   } else if (interaction.isButton() && interaction.customId === INTAKE_START) {
     await handleIntakeStart(interaction, db);
+  } else if (interaction.isButton() && interaction.customId.startsWith(VOTE_PREFIX)) {
+    await handleVoteButton(interaction, db);
+  } else if (interaction.isButton() && (interaction.customId.startsWith(CHECKIN_PREFIX) || interaction.customId === EXIT_START)) {
+    await handleSurveyStart(interaction, db);
+  } else if (
+    interaction.isModalSubmit() &&
+    (interaction.customId.startsWith(CHECKIN_FORM_PREFIX) || interaction.customId === EXIT_FORM)
+  ) {
+    await handleSurveyForm(interaction, db);
   } else if (interaction.isModalSubmit() && interaction.customId === INTAKE_FORM) {
     await handleIntakeForm(interaction, db);
   } else if (interaction.isStringSelectMenu() && interaction.customId === INTAKE_AVATAR) {
@@ -77,7 +97,24 @@ async function postDueDigests(now: Date): Promise<void> {
   }
 }
 
-const DIGEST_CHECK_MS = 5 * 60 * 1000;
+const TICK_MS = 60 * 1000;
+// The habit sweep and the digest check run on every tenth and fifth tick.
+const SWEEP_EVERY_TICKS = 10;
+const DIGEST_EVERY_TICKS = 5;
+let ticks = 0;
+
+/** The once-a-minute heartbeat: send due prompts, and at longer intervals check on quiet members and the digest. */
+async function tick(): Promise<void> {
+  ticks += 1;
+  const now = new Date();
+  for (const guildId of await guildsWithStaffChannel(db)) {
+    const guild = client.guilds.cache.get(guildId);
+    if (!guild) continue;
+    guarded(`send prompts in ${guild.name}`, () => sendDuePrompts(guild, db, now));
+    if (ticks % SWEEP_EVERY_TICKS === 0) guarded(`check quiet members in ${guild.name}`, () => runHabitSweep(guild, db, now));
+  }
+  if (ticks % DIGEST_EVERY_TICKS === 0) await postDueDigests(now);
+}
 
 client.once(Events.ClientReady, (ready) => {
   console.log(`Ready as ${ready.user.tag} in ${ready.guilds.cache.size} server(s).`);
@@ -88,7 +125,7 @@ client.once(Events.ClientReady, (ready) => {
       if (await isSetUp(guild.id)) await syncRooms(guild, db);
     });
   }
-  setInterval(() => guarded('post the digest', () => postDueDigests(new Date())), DIGEST_CHECK_MS);
+  setInterval(() => guarded('run the minute tick', tick), TICK_MS);
 });
 
 client.on(Events.GuildCreate, (guild) => guarded('register commands', () => registerCommands(guild)));
@@ -117,7 +154,12 @@ client.on(Events.InteractionCreate, (interaction) => {
 client.on(Events.MessageCreate, (message) => guarded('handle a message', () => handleRoomMessage(message, db)));
 
 client.on(Events.MessageReactionAdd, (reaction, user) =>
-  guarded('mirror a reaction', () => mirrorReaction(reaction, user, db, client)),
+  guarded('handle a reaction', async () => {
+    const guild = reaction.message.guildId ? client.guilds.cache.get(reaction.message.guildId) : undefined;
+    // A report or block reaction is acted on and never copied to the rest of the pod.
+    if (guild && user.id !== client.user?.id && (await handleSafetyReaction(reaction, user, guild, db))) return;
+    await mirrorReaction(reaction, user, db, client);
+  }),
 );
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {

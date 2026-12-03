@@ -2,6 +2,7 @@ import type { Guild } from 'discord.js';
 import type { Db } from './db/client.js';
 import { podRoster, setCardMessage, type PodMate } from './db/store.js';
 import { fetchRoom } from './rooms.js';
+import { BLOCK_EMOJI, REPORT_EMOJI } from './safety.js';
 import { formatDuration } from './voice.js';
 
 /** The pinned message that shows a member who is in their pod and when each last spoke. */
@@ -10,7 +11,7 @@ export function renderPodCard(roster: PodMate[], viewerMemberId: number, noteCap
     const you = mate.memberId === viewerMemberId ? ' (you)' : '';
     // Discord turns <t:…:R> into "3 hours ago" and keeps it current on its own.
     const spoke = mate.lastNoteAt ? `last note <t:${Math.floor(mate.lastNoteAt.getTime() / 1000)}:R>` : 'no notes yet';
-    return `- **${mate.podName}**${you} · ${spoke}`;
+    return `- **${mate.podName}**${you} · ${spoke}${mate.inactive ? ' · **inactive**' : ''}`;
   });
   return [
     '**Your pod**',
@@ -18,6 +19,7 @@ export function renderPodCard(roster: PodMate[], viewerMemberId: number, noteCap
     '',
     `Hold the microphone button to record a voice note of up to ${formatDuration(noteCapSeconds)}. ` +
       'Everyone above hears it, and you hear theirs here. Typed messages are removed.',
+    `React to a note with ${REPORT_EMOJI} to report it to staff, or ${BLOCK_EMOJI} to stop hearing that person. Nobody in your pod sees either.`,
   ].join('\n');
 }
 

@@ -22,6 +22,8 @@ export class FakeRoom {
   readonly type = ChannelType.GuildText;
   readonly id = newId();
   readonly posts: Posted[] = [];
+  /** Messages people posted here, so the bot can look one up again (a recorded prompt, say). */
+  readonly fromPeople = new Map<string, Message>();
   deleted = false;
   private hook: { owner: { id: string }; token: string; send: (payload: Record<string, unknown>) => Promise<Posted> } | null =
     null;
@@ -63,6 +65,12 @@ export class FakeRoom {
     },
     react: async (id: string, emoji: string) => {
       this.posts.find((candidate) => candidate.id === id)?.reactions.push(emoji);
+    },
+    fetch: async (query: string | { limit: number }) => {
+      if (typeof query !== 'string') return this.fromPeople;
+      const found = this.fromPeople.get(query);
+      if (!found) throw new Error('Unknown Message');
+      return found;
     },
   };
 
@@ -152,7 +160,11 @@ export class FakeServer {
         },
       },
       members: {
-        fetch: async () => new Map([...server.people.keys()].map((userId) => [userId, server.member(userId)])),
+        // One member when asked by id, everyone otherwise, as Discord does.
+        fetch: async (userId?: string) =>
+          userId
+            ? server.member(userId)
+            : new Map([...server.people.keys()].map((id) => [id, server.member(id)])),
       },
     };
     return guild as unknown as Guild;
@@ -174,9 +186,17 @@ export class FakeServer {
     } as unknown as GuildMember;
   }
 
-  /** A message a member posts in a room. `voiceSeconds` makes it a voice note of that length. */
-  message(userId: string, room: FakeRoom, options: { voiceSeconds?: number } = {}): Message & { removed: boolean } {
+  /**
+   * A message a member posts in a room. `voiceSeconds` makes it a voice note of that length,
+   * and `at` sets when it was sent, so a test can move through days without waiting.
+   */
+  message(
+    userId: string,
+    room: FakeRoom,
+    options: { voiceSeconds?: number; at?: Date } = {},
+  ): Message & { removed: boolean } {
     const voice = options.voiceSeconds !== undefined;
+    const createdAt = options.at ?? new Date();
     const message = {
       id: newId(),
       removed: false,
@@ -187,7 +207,8 @@ export class FakeServer {
       channel: room,
       guildId: this.id,
       guild: this.guild,
-      createdAt: new Date(),
+      createdAt,
+      createdTimestamp: createdAt.getTime(),
       flags: { has: (flag: number) => voice && flag === MessageFlags.IsVoiceMessage },
       attachments: {
         first: () =>
@@ -198,6 +219,7 @@ export class FakeServer {
       },
       delete: async () => void (message.removed = true),
     };
+    room.fromPeople.set(message.id, message as unknown as Message);
     return message as unknown as Message & { removed: boolean };
   }
 }

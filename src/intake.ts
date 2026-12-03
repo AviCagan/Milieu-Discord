@@ -25,6 +25,7 @@ import {
   type Member,
 } from './db/store.js';
 import { AVATARS, cleanPodName } from './podNames.js';
+import { fillOpenSeats } from './pods.js';
 import { AGE_BANDS, GENDERS, type Gender, type Settings } from './settings.js';
 import { notifyStaff } from './staff.js';
 
@@ -214,11 +215,24 @@ export async function handleIntakeForm(interaction: ModalSubmitInteraction<'cach
   });
 
   await notifyStaff(interaction.guild, db, `Sign-up ${totals.signedUp}: **${name.podName}**.`);
-  if (totals.pods === 0 && totals.signedUp === settings.podsOpenAt) {
+  if (totals.pods === 0) {
+    if (totals.signedUp === settings.podsOpenAt) {
+      await notifyStaff(
+        interaction.guild,
+        db,
+        `**${settings.podsOpenAt} people have signed up.** Run \`/pilot open-pods\` when you are ready to match them.`,
+      );
+    }
+    return;
+  }
+  // Pods are already running: a free seat is offered first, and a full pod's worth of people waiting is flagged.
+  await fillOpenSeats(interaction.guild, db, settings);
+  const { waiting } = await counts(db, interaction.guildId);
+  if (waiting === settings.podSize) {
     await notifyStaff(
       interaction.guild,
       db,
-      `**${settings.podsOpenAt} people have signed up.** Run \`/pilot open-pods\` when you are ready to match them.`,
+      `**${waiting} people are waiting**, enough for a new pod. Run \`/pilot open-pods\` to open it.`,
     );
   }
 }

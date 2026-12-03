@@ -90,6 +90,72 @@ const MIGRATIONS: { name: string; statements: string[] }[] = [
       `alter table answers enable row level security`,
     ],
   },
+  {
+    name: '002_prompts_and_habit_loop',
+    statements: [
+      // How many seats a pod has, so a freed seat can be told from a full pod.
+      `alter table pods add column size smallint`,
+      `update pods set size = (select count(*) from seats where seats.pod_id = pods.id)`,
+      `alter table pods alter column size set not null`,
+      `alter table seats add column nudges_sent smallint not null default 0`,
+      `alter table seats add column inactive_since timestamptz`,
+      `create table prompts (
+        id integer generated always as identity primary key,
+        guild_id text not null,
+        pod_id integer references pods (id),
+        body text,
+        voice_channel_id text,
+        voice_message_id text,
+        send_at timestamptz not null,
+        sent_at timestamptz,
+        rooms_reached integer,
+        created_by text not null,
+        created_at timestamptz not null default now()
+      )`,
+      `create index prompts_due on prompts (send_at) where sent_at is null`,
+      `create table votes (
+        id integer generated always as identity primary key,
+        seat_id integer not null references seats (id),
+        opened_at timestamptz not null,
+        closes_at timestamptz not null,
+        outcome text check (outcome in ('replaced', 'kept', 'cancelled'))
+      )`,
+      `create unique index votes_one_open_per_seat on votes (seat_id) where outcome is null`,
+      `create table ballots (
+        vote_id integer not null references votes (id) on delete cascade,
+        member_id integer not null references members (id),
+        channel_id text not null,
+        message_id text not null,
+        choice text check (choice in ('keep', 'replace')),
+        primary key (vote_id, member_id)
+      )`,
+      `alter table prompts enable row level security`,
+      `alter table votes enable row level security`,
+      `alter table ballots enable row level security`,
+    ],
+  },
+  {
+    name: '003_checkins_and_safety',
+    statements: [
+      `alter table pods add column last_checkin_week integer not null default 0`,
+      // Which pod an answer was about, so a pod's check-ins can be read together.
+      `alter table answers add column pod_id integer references pods (id)`,
+      `create table reports (
+        id integer generated always as identity primary key,
+        note_id integer not null references notes (id),
+        reporter_id integer not null references members (id),
+        created_at timestamptz not null default now()
+      )`,
+      `create table blocks (
+        blocker_id integer not null references members (id),
+        blocked_id integer not null references members (id),
+        created_at timestamptz not null default now(),
+        primary key (blocker_id, blocked_id)
+      )`,
+      `alter table reports enable row level security`,
+      `alter table blocks enable row level security`,
+    ],
+  },
 ];
 
 export async function migrate(db: Db): Promise<string[]> {
