@@ -10,12 +10,12 @@ A member sees four channels, top to bottom:
 | --- | --- | --- |
 | `rules-and-intake` | Everyone | The sign-up button, with the rules written underneath by staff |
 | `what-is-milieu` | Everyone | A short description and links, written by staff |
-| `waiting-room`, then `pod-547` | Only that member and the bot | A waiting room with a live count of the people waiting. When their pod opens it takes the pod's number, and they record voice notes here and hear their pod-mates' |
+| `waiting-room`, then `your-pod` | Only that member and the bot | A waiting room that says pods will start soon. When their pod opens the room is renamed, and they record voice notes here and hear their pod-mates' |
 | `front-desk` | Only that member and the bot | Everything between the member and the bot: reporting someone, check-ins and reminders. Its pinned message says how to talk, react to a note, mute someone and report someone |
 
 A voice note recorded in a pod room is copied into each pod-mate's pod room as a voice note under the sender's nickname. Pod-mates never share a text channel, so a note does not lead to a profile.
 
-Each pod is known by a number picked at random from 520 to 599, such as "Pod 547". It heads the pod card, is the room's name and description, and is what staff messages and commands use. No two open pods share a number; a number can be used again once its pod has closed.
+Members just see "your pod": every pod room is called `your-pod`. Each pod also has a number picked at random from 520 to 599. It is the room's description, and it is what staff messages and commands use, as "Pod 547". No two open pods share a number; a number can be used again once its pod has closed.
 
 Everyone can see the two shared channels, so their member list shows who is in the server. Discord has no setting to hide that list. It does not show who has which nickname or who is in which pod.
 
@@ -26,10 +26,10 @@ Each member uses two channels, and Discord allows 500 a server, so one server ho
 ## What is built
 
 - **Sign-up.** The form asks for gender (male, female or other), age range, interests and an 18+ box. The person is then shown five nicknames to choose from, such as "Amber Fox", and can ask for five others up to three times. Nobody types their own. A nickname belongs to one person: it is never offered once someone has it, and two people choosing at the same time are never shown the same one. A name that could lead back to the person's Discord username or display name is never offered to them. The member's two rooms are then created, and a colour for their avatar and one baseline question wait at their front desk.
-- **Waiting room.** Until the first pods open, a member's room shows how many people have signed up out of the number needed. After that it shows how many are waiting for the next pod. It updates as people come and go.
+- **Waiting room.** Until a member is in a pod, their room says that pods will start soon, once there are enough people. It gives no numbers: members are not told how many have signed up or how many are needed. Staff see the counts in the staff channel and with `/pilot status`.
 - **First pods.** When the launch number of people have signed up, everyone waiting is placed into pods and the pods open, without staff doing anything. Half the pods are single-gender and half mixed, chosen at random. Mixed pods are balanced. Half of each kind aim for a narrow age range.
 - **After the first pods.** Someone waiting takes a seat that frees up in a pod they fit, and when a full pod's worth of people are waiting they become a new pod.
-- **Pods.** Voice notes are relayed between pod-mates. Typed messages, links and notes over the limit are removed, and so is anything a staff account posts in a member's room. If the bot cannot remove a message, it says so in the staff channel. Emoji reactions are mirrored. A pinned pod card shows who is in the pod and when each last spoke.
+- **Pods.** Voice notes are relayed between pod-mates. Typed messages, links and notes over the limit are removed, and so is anything a staff account posts in a member's room. If the bot cannot remove a message, it says so in the staff channel. At start-up and every ten minutes the bot also goes back over each room: a typed message it missed is removed, and a voice note it missed, for example while it was restarting, is passed on late. Emoji reactions are mirrored. A pinned pod card shows who is in the pod and when each last spoke.
 - **Prompts.** Staff send a typed or recorded prompt to every pod or to one, now or after a delay.
 - **Quiet members.** A member is nudged at their front desk after two and three days without a note. After five days they are moved out of the pod into a waiting room and given the `inactive` role, and their seat is offered to someone waiting. Pressing **I'm back** there lifts the role and puts them in line for a seat again.
 - **Combining pods.** When pods have lost members and nobody is waiting to fill the seats, pods whose members add up to exactly one full pod are joined into a new pod with a new name. Everyone keeps their room. Pods are not joined if the result would break the balance rule or put two people together who have a block between them.

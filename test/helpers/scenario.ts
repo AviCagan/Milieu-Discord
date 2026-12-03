@@ -209,6 +209,6 @@ export function choicesIn(components: unknown): Choice[] {
 export const lastPost = (room: FakeRoom) => room.visible.at(-1)?.content ?? '';
 /** Everything the bot has posted in a room that is still showing, as one text. */
 export const allPosts = (room: FakeRoom) => room.visible.map((post) => post.content).join('\n');
-export const podCard = (room: FakeRoom) => room.visible.find((post) => post.pinned && post.content.startsWith('**Pod '));
+export const podCard = (room: FakeRoom) => room.visible.find((post) => post.pinned && post.content.startsWith('**Your pod**'));
 /** How many relayed voice notes are in a room. */
 export const heard = (room: FakeRoom) => room.visible.filter((post) => post.via).length;

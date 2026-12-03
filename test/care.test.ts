@@ -509,7 +509,7 @@ test('removing a member from their pod frees the seat for someone waiting, and t
   assert.match(allPosts(room), /\*\*Blue Heron\*\* is no longer in your pod\./);
   assert.match(lastPost(room), /\*\*Zinc Lynx\*\* has joined your pod/);
   assert.doesNotMatch(podCard(room)?.content ?? '', /Blue Heron/);
-  assert.match(lastPost(await podRoomOf(stage, 'z')), /Welcome to Pod 5\d\d\./);
+  assert.match(lastPost(await podRoomOf(stage, 'z')), /Welcome to your pod\./);
 
   assert.deepEqual(await counts(db, server.id), { signedUp: 3, waiting: 0, seated: 3, pods: 1 });
   assert.match(await signUp(stage, 'b', { nickname: 'Blue Again', gender: 'man' }), /removed you from the pilot, so you cannot sign up again/);
@@ -559,7 +559,7 @@ test('closing a pod sends its members to waiting rooms, and they are placed agai
   const fresh = await podRoomOf(stage, 'a');
   assert.equal(fresh.name, 'waiting-room');
   // Pods have opened before, so the two of them count towards the next pod rather than the launch number.
-  assert.match(lastPost(fresh), /Waiting room.*\*\*2 of 3\*\* people are waiting for the next pod/s);
+  assert.match(lastPost(fresh), /Waiting room.*You will be placed in a pod soon/s);
   assert.equal((await waitingMembers(db, server.id)).length, 2);
   assert.deepEqual(await counts(db, server.id), { signedUp: 2, waiting: 2, seated: 0, pods: 0 });
 
@@ -571,7 +571,7 @@ test('closing a pod sends its members to waiting rooms, and they are placed agai
   // A third person arriving completes a pod, which opens without staff doing anything.
   await signUp(stage, 'y', { nickname: 'Yew Stoat', gender: 'man' });
   assert.deepEqual(await counts(db, server.id), { signedUp: 3, waiting: 0, seated: 3, pods: 1 });
-  assert.match(lastPost(await podRoomOf(stage, 'a')), /\*\*Pod 5\d\d is open\.\*\*/);
+  assert.match(lastPost(await podRoomOf(stage, 'a')), /\*\*Your pod is open\.\*\*/);
   assert.match(allPosts(stage.staff), /Opened from the waiting room:/);
 });
 
@@ -617,7 +617,7 @@ test('a removal can be undone, and the member is placed again', async () => {
   assert.match(allPosts(await deskOf(stage, 'b')), /Staff have put you back in the pilot/);
   // The pod has a free seat, so they take it straight away.
   assert.deepEqual(await nicknames(), ['Amber Fox', 'Blue Heron', 'Zinc Lynx']);
-  assert.match(lastPost(await podRoomOf(stage, 'b')), /Welcome to Pod 5\d\d\./);
+  assert.match(lastPost(await podRoomOf(stage, 'b')), /Welcome to your pod\./);
 
   // Someone who was removed from the server gets their rooms when they rejoin.
   const yew = await memberByUser(db, server.id, 'y');
@@ -626,5 +626,5 @@ test('a removal can be undone, and the member is placed again', async () => {
   assert.equal(await restoreToPilot(guild, db, yew), false);
   await handleJoin(server.join('y'), db);
   assert.equal((await podRoomOf(stage, 'y')).name, 'waiting-room');
-  assert.match(lastPost(await podRoomOf(stage, 'y')), /\*\*1 of 3\*\* people are waiting for the next pod/);
+  assert.match(lastPost(await podRoomOf(stage, 'y')), /You will be placed in a pod soon/);
 });

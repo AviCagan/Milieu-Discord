@@ -11,7 +11,7 @@ import type { PodMate } from '../src/db/store.js';
 import { BOT_ROOM_ALLOW, INVITE_PERMISSIONS, MEMBER_ALLOW, MEMBER_DENY } from '../src/permissions.js';
 import type { Member } from '../src/db/store.js';
 import { renderPodCard } from '../src/podCard.js';
-import { podChannelName, podNumbers, podTitle } from '../src/podNames.js';
+import { podNumbers, podTitle } from '../src/podNames.js';
 import { seeded } from '../src/random.js';
 import { ALL_NICKNAMES, avatarUrl, cleanNickname, pickOffers } from '../src/nicknames.js';
 import { DEFAULT_SETTINGS, mergeSettings, numberSettingProblem, parseInterests } from '../src/settings.js';
@@ -86,16 +86,16 @@ const mate = (memberId: number, nickname: string, lastNoteAt: Date | null): PodM
   lastNoteAt,
 });
 
-test('the pod card is headed by the pod number, names everyone, marks the viewer and shows when each last spoke', () => {
+test('the pod card names everyone, marks the viewer and shows when each last spoke', () => {
   const roster = [mate(1, 'Quiet Maple', new Date('2026-12-03T10:00:00Z')), mate(2, 'Blue Heron', null)];
-  const card = renderPodCard('547', roster, 2, 60);
-  assert.match(card, /^\*\*Pod 547\*\*\n/);
+  const card = renderPodCard(roster, 2, 60);
+  assert.match(card, /^\*\*Your pod\*\*\n/);
   assert.match(card, /- \*\*Quiet Maple\*\* · last note <t:1796292000:R>/);
   assert.match(card, /- \*\*Blue Heron\*\* \(you\) · no notes yet/);
   assert.match(card, /up to 1:00/);
   assert.match(card, /How to react to a note, mute someone or report someone is pinned at your front desk/);
   assert.doesNotMatch(card, /🚩/, 'reporting is no longer done by reaction');
-  assert.doesNotMatch(renderPodCard('547', roster, 1, 60), /Blue Heron\*\* \(you\)/);
+  assert.doesNotMatch(renderPodCard(roster, 1, 60), /Blue Heron\*\* \(you\)/);
 });
 
 test('the digest gives totals and one line per pod', () => {
@@ -195,34 +195,26 @@ test('pods are numbered at random from 520 to 599, and no two open pods share a 
   assert.deepEqual(podNumbers(2, [...numbers, ...rest], seeded(1)), ['600', '601']);
 });
 
-test('a pod is shown as "Pod 547" and its room is named to match', () => {
+test('staff see a pod as "Pod 547"', () => {
   assert.equal(podTitle('547'), 'Pod 547');
-  assert.equal(podChannelName('547'), 'pod-547');
 });
 
-test('a waiting room shows the live count, and what it counts changes once pods are open', () => {
+test('a waiting room gives no numbers, before or after the first pods open', () => {
   const member = { nickname: 'Quiet Maple', inactive: false } as Member;
-  const before = renderWaiting(member, DEFAULT_SETTINGS, { signedUp: 12, waiting: 12, seated: 0, pods: 0 }, false);
+  const before = renderWaiting(member, false);
   assert.match(before, /Waiting room.*signed up as \*\*Quiet Maple\*\*/);
-  assert.match(before, /\*\*12 of 30\*\* people have signed up/);
+  assert.match(before, /Pods will start soon, once we have enough people\./);
 
-  const ready = renderWaiting(member, DEFAULT_SETTINGS, { signedUp: 30, waiting: 30, seated: 0, pods: 0 }, false);
-  assert.match(ready, /\*\*30\*\* people have signed up\. Pods are about to open/);
-
-  const after = renderWaiting(member, DEFAULT_SETTINGS, { signedUp: 34, waiting: 4, seated: 30, pods: 5 }, true);
-  assert.match(after, /\*\*4 of 6\*\* people are waiting for the next pod\. It opens by itself when it is full/);
-
-  // Once pods have opened the count is towards the next pod, even if every pod has since closed.
-  const relaunch = renderWaiting(member, DEFAULT_SETTINGS, { signedUp: 4, waiting: 4, seated: 0, pods: 0 }, true);
-  assert.match(relaunch, /\*\*4 of 6\*\* people are waiting for the next pod/);
+  const after = renderWaiting(member, true);
+  assert.match(after, /You will be placed in a pod soon, as a seat opens up or once enough people are waiting for a new one\./);
+  for (const shown of [before, after]) assert.doesNotMatch(shown, /\d/, 'no counts and no targets');
 });
 
-test('someone moved out for going quiet is told why and how to come back, not shown a count', () => {
+test('someone moved out for going quiet is told why and how to come back', () => {
   const quiet = { nickname: 'Quiet Maple', inactive: true } as Member;
-  const shown = renderWaiting(quiet, DEFAULT_SETTINGS, { signedUp: 34, waiting: 4, seated: 29, pods: 5 }, true);
+  const shown = renderWaiting(quiet, true);
   assert.match(shown, /moved here after 5 days without a voice note/);
   assert.match(shown, /Press \*\*I’m back\*\*/);
-  assert.doesNotMatch(shown, /of 6/);
 });
 
 test('pods that have shrunk can combine only into a pod the rules allow', () => {

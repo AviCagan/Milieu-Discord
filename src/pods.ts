@@ -58,8 +58,7 @@ async function bondsIn(db: Db, guildId: string): Promise<Bonds> {
   return new Set((await mutualKeepPairs(db, guildId)).map(([a, b]) => bondKey(a, b)));
 }
 
-const introduction = (name: string) =>
-  `**${podTitle(name)} is open.** Say hello with a voice note: who are you, and what made you want to join?`;
+const INTRODUCTION = '**Your pod is open.** Say hello with a voice note: who are you, and what made you want to join?';
 
 /**
  * Match the people who are waiting into pods and open them. The first pods need the
@@ -99,7 +98,7 @@ export async function openPods(guild: Guild, db: Db, settings: Settings, seed: n
     for (const mate of await podRoster(db, pod.podId)) {
       const room = await fetchRoom(guild, mate.roomChannelId);
       await room
-        ?.send(introduction(pod.name))
+        ?.send(INTRODUCTION)
         .catch((error) => console.error(`Pod ${pod.podId}: could not post the introduction:`, error));
     }
   }
@@ -115,8 +114,8 @@ export function describeOpened(pods: CreatedPod[]): string {
     .join('\n');
 }
 
-const joining = (name: string) =>
-  `**Welcome to ${podTitle(name)}.** You are joining a pod that is already talking. Say hello with a voice note: who are you, and what made you want to join?`;
+const JOINING =
+  '**Welcome to your pod.** You are joining a pod that is already talking. Say hello with a voice note: who are you, and what made you want to join?';
 
 /**
  * Give freed seats to people in the waiting room. Each seat goes to the best fit who suits the
@@ -142,10 +141,9 @@ export async function fillOpenSeats(guild: Guild, db: Db, settings: Settings): P
       await refreshPodCards(guild, db, pod.podId, settings.noteCapSeconds);
       const roster = await podRoster(db, pod.podId);
       const name = roster.find((mate) => mate.memberId === newcomer.id)?.nickname;
-      const title = await podName(db, pod.podId);
       for (const mate of roster) {
         const room = await fetchRoom(guild, mate.roomChannelId);
-        const text = mate.memberId === newcomer.id ? joining(title) : `**${name}** has joined your pod.`;
+        const text = mate.memberId === newcomer.id ? JOINING : `**${name}** has joined your pod.`;
         await room?.send({ content: text, allowedMentions: { parse: [] } }).catch(() => undefined);
       }
     }
@@ -227,7 +225,7 @@ export async function combineShortPods(guild: Guild, db: Db, settings: Settings,
       const room = await fetchRoom(guild, mate.roomChannelId);
       await room
         ?.send({
-          content: `**Your pod has joined with another to make ${podTitle(name)}.** Say hello to your new pod-mates with a voice note.`,
+          content: '**Your pod has joined with another.** Say hello to your new pod-mates with a voice note.',
           allowedMentions: { parse: [] },
         })
         .catch(() => undefined);

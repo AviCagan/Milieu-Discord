@@ -10,7 +10,6 @@ import {
   memberByUser,
   noteCopiesBy,
   openSeat,
-  podName,
   podRoster,
   setDesk,
   setInactive,
@@ -23,10 +22,9 @@ import {
 import { deskMenu } from './desk.js';
 import { cleanNickname } from './nicknames.js';
 import { refreshPodCards } from './podCard.js';
-import { podChannelName } from './podNames.js';
 import { settlePods } from './placement.js';
 import { setInactiveRoleFor } from './roles.js';
-import { WAITING_ROOM_NAME, createDesk, createPodRoom, deleteRoom, fetchRoom } from './rooms.js';
+import { POD_ROOM_NAME, WAITING_ROOM_NAME, createDesk, createPodRoom, deleteRoom, fetchRoom } from './rooms.js';
 import { refreshWaitingRooms } from './waiting.js';
 import { forgetWebhook } from './webhooks.js';
 
@@ -53,8 +51,7 @@ export async function ensureRooms(guild: Guild, db: Db, member: Member, note?: s
 
   // The member's own room is made first so it sits above the front desk, as the layout asks.
   if (!(await fetchRoom(guild, member.roomChannelId))) {
-    const name = seat ? podChannelName(await podName(db, seat.podId)) : WAITING_ROOM_NAME;
-    const room = await createPodRoom(guild, member.userId, name);
+    const room = await createPodRoom(guild, member.userId, seat ? POD_ROOM_NAME : WAITING_ROOM_NAME);
     await setRoom(db, member.id, room.id);
     if (seat) await refreshPodCards(guild, db, seat.podId, settings.noteCapSeconds);
     made = true;

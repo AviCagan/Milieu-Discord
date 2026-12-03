@@ -1,13 +1,12 @@
 import type { Guild } from 'discord.js';
 import type { Db } from './db/client.js';
 import { podName, podRoster, setCardMessage, setWaitingMessage, type PodMate } from './db/store.js';
-import { podChannelName, podTitle } from './podNames.js';
-import { fetchRoom } from './rooms.js';
+import { podTitle } from './podNames.js';
+import { POD_ROOM_NAME, fetchRoom } from './rooms.js';
 import { formatDuration } from './voice.js';
 
 /** The pinned message that shows a member who is in their pod and when each last spoke. */
 export function renderPodCard(
-  name: string,
   roster: PodMate[],
   viewerMemberId: number,
   noteCapSeconds: number,
@@ -19,7 +18,7 @@ export function renderPodCard(
     return `- **${mate.nickname}**${you} · ${spoke}`;
   });
   return [
-    `**${podTitle(name)}**`,
+    '**Your pod**',
     ...lines,
     '',
     `Hold the microphone button to record a voice note of up to ${formatDuration(noteCapSeconds)}. ` +
@@ -30,8 +29,8 @@ export function renderPodCard(
 
 /**
  * Bring every member's pod card up to date. A member seeing their pod for the first time has
- * their waiting room turned into the pod's room: it takes the pod's number as its name and
- * description, the waiting count goes, and the card is posted and pinned.
+ * their waiting room turned into the pod's room: it is renamed, the pod's number becomes its
+ * description, the waiting message goes, and the card is posted and pinned.
  */
 export async function refreshPodCards(guild: Guild, db: Db, podId: number, noteCapSeconds: number): Promise<void> {
   const name = await podName(db, podId);
@@ -41,14 +40,14 @@ export async function refreshPodCards(guild: Guild, db: Db, podId: number, noteC
     roster.map(async (mate) => {
       const room = await fetchRoom(guild, mate.roomChannelId);
       if (!room) return;
-      const card = { content: renderPodCard(name, roster, mate.memberId, noteCapSeconds), allowedMentions: { parse: [] } };
+      const card = { content: renderPodCard(roster, mate.memberId, noteCapSeconds), allowedMentions: { parse: [] } };
       if (mate.cardMessageId) {
         const edited = await room.messages.edit(mate.cardMessageId, card).catch(() => null);
         if (edited) return;
       }
       // One edit for both, because Discord allows a channel only two of these in ten minutes.
-      if (room.name !== podChannelName(name) || room.topic !== podTitle(name)) {
-        await room.edit({ name: podChannelName(name), topic: podTitle(name) }).catch(() => undefined);
+      if (room.name !== POD_ROOM_NAME || room.topic !== podTitle(name)) {
+        await room.edit({ name: POD_ROOM_NAME, topic: podTitle(name) }).catch(() => undefined);
       }
       if (mate.waitingMessageId) {
         await room.messages.delete(mate.waitingMessageId).catch(() => undefined);

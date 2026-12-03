@@ -10,7 +10,7 @@ export interface Member {
   roomChannelId: string | null;
   /** Their front desk: where the bot talks to them alone. */
   deskChannelId: string | null;
-  /** The live sign-up count shown in their room while they wait for a pod. */
+  /** The message shown in their room while they wait for a pod. */
   waitingMessageId: string | null;
   nickname: string | null;
   avatar: number | null;
@@ -524,6 +524,15 @@ export async function recordNote(
       ]);
     }
   });
+}
+
+/** Which of these messages are on record as a voice note or a copy of one. */
+export async function recordedMessages(db: Db, messageIds: string[]): Promise<Set<string>> {
+  if (messageIds.length === 0) return new Set();
+  const rows = await db.query<{ message_id: string }>('select message_id from note_copies where message_id = any($1::text[])', [
+    messageIds,
+  ]);
+  return new Set(rows.map((row) => row.message_id));
 }
 
 /** The other copies of the note this message belongs to. */

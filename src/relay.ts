@@ -1,5 +1,6 @@
 import type {
   Client,
+  Guild,
   Message,
   MessageReaction,
   PartialMessageReaction,
@@ -11,10 +12,13 @@ import {
   blockedWith,
   getGuildSettings,
   memberByRoom,
+  noteSender,
   openSeat,
   otherCopies,
   podRoster,
   recordNote,
+  recordedMessages,
+  signedUpMembers,
   type NoteCopy,
 } from './db/store.js';
 import { memberSpoke } from './habit.js';
@@ -34,6 +38,19 @@ async function notice(message: Message<true>, text: string): Promise<void> {
   setTimeout(() => void sent.delete().catch(() => undefined), NOTICE_LIFETIME_MS).unref();
 }
 
+// Messages being handled at this moment, and messages the catch-up pass has already tried.
+const inHand = new Set<string>();
+const caughtUp = new Set<string>();
+
+/**
+ * How far back in a room the catch-up pass looks, and how old a message must be before it
+ * steps in. The wait gives the ordinary handling time to go first.
+ */
+const CATCH_UP_MESSAGES = 30;
+const CATCH_UP_AFTER_MS = 15 * 1000;
+
+const UNKNOWN_MESSAGE = 10008;
+
 // Staff are told when a message cannot be removed, but not more than once in this long.
 const REMOVAL_ALERT_EVERY_MS = 10 * 60 * 1000;
 const lastRemovalAlert = new Map<string, number>();
@@ -43,6 +60,8 @@ async function remove(message: Message<true>, db: Db): Promise<void> {
   try {
     await message.delete();
   } catch (error) {
+    // Already gone is as good as removed.
+    if ((error as { code?: unknown }).code === UNKNOWN_MESSAGE) return;
     console.error(`Could not remove a message in room ${message.channelId}:`, error);
     const last = lastRemovalAlert.get(message.guildId) ?? 0;
     if (Date.now() - last < REMOVAL_ALERT_EVERY_MS) return;
@@ -63,6 +82,17 @@ async function remove(message: Message<true>, db: Db): Promise<void> {
  */
 export async function handleRoomMessage(message: Message, db: Db): Promise<void> {
   if (!message.inGuild() || message.author.bot || message.webhookId) return;
+  // The catch-up pass must not pick up a message that is being dealt with right now.
+  if (inHand.has(message.id)) return;
+  inHand.add(message.id);
+  try {
+    await handleMemberRoomMessage(message, db);
+  } finally {
+    inHand.delete(message.id);
+  }
+}
+
+async function handleMemberRoomMessage(message: Message<true>, db: Db): Promise<void> {
   const member = await memberByRoom(db, message.channelId);
   if (!member) return;
   // Staff can see every room. Whatever anyone but the room's own member posts is taken out,
@@ -78,6 +108,9 @@ export async function handleRoomMessage(message: Message, db: Db): Promise<void>
     await notice(message, 'This room is voice notes only. Hold the microphone button to record one.');
     return;
   }
+
+  // Discord can deliver a message late, after the catch-up pass has dealt with it. A note is passed on once.
+  if (await noteSender(db, message.id)) return;
 
   const seat = await openSeat(db, member.id);
   if (!seat || member.nickname === null || member.avatar === null) {
@@ -156,6 +189,33 @@ export async function handleRoomMessage(message: Message, db: Db): Promise<void>
     await notice(message, 'That note could not be delivered. Please try again in a moment.');
   }
   await refreshPodCards(message.guild, db, seat.podId, settings.noteCapSeconds);
+}
+
+/**
+ * Deal with anything in members' rooms that the bot did not handle when it was posted, because
+ * it was restarting or something failed at that moment. Typed messages are removed, and a
+ * voice note that was never passed on is passed on now. Run at start-up and then regularly.
+ * Each message is tried once; one that fails again is left for staff to see.
+ */
+export async function catchUpRooms(guild: Guild, db: Db, now: Date): Promise<void> {
+  for (const member of await signedUpMembers(db, guild.id)) {
+    const room = await fetchRoom(guild, member.roomChannelId);
+    const recent = await room?.messages.fetch({ limit: CATCH_UP_MESSAGES }).catch(() => null);
+    if (!recent) continue;
+    // Oldest first, so notes are passed on in the order they were recorded.
+    const waiting = [...recent.values()]
+      .filter((message) => !message.author.bot && !message.webhookId && message.author.id !== guild.client.user.id)
+      .filter((message) => now.getTime() - message.createdTimestamp >= CATCH_UP_AFTER_MS)
+      .filter((message) => !inHand.has(message.id) && !caughtUp.has(message.id))
+      .sort((a, b) => a.createdTimestamp - b.createdTimestamp);
+    // A voice note on record has already been passed on.
+    const done = await recordedMessages(db, waiting.map((message) => message.id));
+    for (const message of waiting) {
+      if (done.has(message.id)) continue;
+      caughtUp.add(message.id);
+      await handleRoomMessage(message, db).catch((error) => console.error(`Could not catch up on a message in room ${message.channelId}:`, error));
+    }
+  }
 }
 
 /** Copy a standard emoji reaction onto every other copy of the same note. */

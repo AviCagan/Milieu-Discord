@@ -21,8 +21,10 @@ import {
  */
 const INTAKE_NAME = 'rules-and-intake';
 const ABOUT_NAME = 'what-is-milieu';
-/** What a member's room is called until their pod opens; then it takes the pod's name. */
+/** What a member's room is called until their pod opens. */
 export const WAITING_ROOM_NAME = 'waiting-room';
+/** What it is called once they are in a pod. The pod's number goes in the room's description, not its name. */
+export const POD_ROOM_NAME = 'your-pod';
 const DESK_NAME = 'front-desk';
 /** The category, or categories, that hold every member's two rooms. */
 export const ROOMS_CATEGORY = 'Pods';

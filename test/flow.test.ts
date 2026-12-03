@@ -5,7 +5,7 @@ import type { Db } from '../src/db/client.js';
 import { counts, getGuildSettings, memberByUser, openSeat, podRoster } from '../src/db/store.js';
 import { handleJoin, handleLeave, syncRooms } from '../src/members.js';
 import { openPods } from '../src/pods.js';
-import { handleRoomMessage, mirrorReaction } from '../src/relay.js';
+import { catchUpRooms, handleRoomMessage, mirrorReaction } from '../src/relay.js';
 import { testDb } from './helpers/db.js';
 import { FakeServer } from './helpers/discord.js';
 import { allPosts, deskOf, heard, lastPost, podCard, podRoomOf, setUp, signUp, type Stage } from './helpers/scenario.js';
@@ -79,7 +79,8 @@ test('signing up gives a waiting room above a front desk, with the last question
   assert.ok(mine(room).allow.includes(PermissionFlagsBits.SendVoiceMessages));
   assert.ok(mine(desk).deny.includes(PermissionFlagsBits.SendMessages), 'the desk is used through buttons only');
 
-  assert.match(lastPost(room), /Waiting room.*signed up as \*\*Amber Fox\*\*.*\*\*1 of 6\*\* people have signed up/s);
+  assert.match(lastPost(room), /Waiting room.*signed up as \*\*Amber Fox\*\*.*Pods will start soon, once we have enough people\./s);
+  assert.doesNotMatch(lastPost(room), /\d/, 'no numbers: members are not told how many have joined or are needed');
   const posts = desk.visible.map((post) => post.content);
   assert.match(posts[0] ?? '', /Front desk/);
   assert.ok(desk.visible[0]?.pinned, 'the desk button is pinned');
@@ -106,7 +107,7 @@ test('pods cannot open before the launch number, and the waiting rooms keep coun
 
   // The first person's waiting room has kept count as the others arrived, in one message.
   const first = await podRoomOf(stage, 'u1');
-  assert.match(allPosts(first), /\*\*5 of 6\*\* people have signed up\. Pods open by themselves when the last one arrives/);
+  assert.match(allPosts(first), /Pods will start soon, once we have enough people\./);
   assert.equal(first.visible.filter((post) => post.content.startsWith('**Waiting room.**')).length, 1);
 });
 
@@ -130,17 +131,19 @@ test('the first pods open by themselves when the launch number signs up, and eac
   assert.doesNotMatch(card.content, /Dusty Owl/, 'the other pod is not shown');
   assert.match(card.content, /up to 1:00/);
   assert.match(card.content, /front desk/);
-  assert.match(card.content, /^\*\*Pod 5\d\d\*\*\n/, 'the card is headed by the pod number');
-  assert.match(lastPost(room), /\*\*Pod 5\d\d is open\.\*\*/);
+  assert.match(card.content, /^\*\*Your pod\*\*\n/);
+  assert.match(lastPost(room), /\*\*Your pod is open\.\*\*/);
+  assert.doesNotMatch(allPosts(room), /5\d\d/, 'the number is not in what is posted in the room');
   assert.doesNotMatch(allPosts(room), /Waiting room/, 'the waiting count is cleared');
 
-  // The room takes the pod's name, and pod-mates' rooms share it while the other pod's differs.
-  assert.match(room.name, /^pod-5\d\d$/);
-  assert.equal(room.topic, `Pod ${room.name.slice(4)}`, "the number is also the room's description");
-  const number = Number(room.name.slice(4));
+  // Every pod room is called the same; the pod's number is in the room's description.
+  assert.equal(room.name, 'your-pod');
+  assert.match(room.topic ?? '', /^Pod 5\d\d$/);
+  const number = Number((room.topic ?? '').slice(4));
   assert.ok(number >= 520 && number <= 599);
-  assert.equal((await podRoomOf(stage, 'u2')).name, room.name);
-  assert.notEqual((await podRoomOf(stage, 'u4')).name, room.name);
+  assert.equal((await podRoomOf(stage, 'u2')).topic, room.topic, 'pod-mates share a number');
+  assert.equal((await podRoomOf(stage, 'u4')).name, 'your-pod');
+  assert.notEqual((await podRoomOf(stage, 'u4')).topic, room.topic, 'and the other pod has a different one');
   assert.equal(server.named('waiting-room').length, 0);
 });
 
@@ -217,6 +220,31 @@ test('a relay webhook deleted in Discord is made again, so the next note still a
   assert.equal(heard(await podRoomOf(stage, 'u3')), before + 1);
 });
 
+test('anything the bot missed in a room is dealt with on its next pass, and nothing is passed on twice', async () => {
+  const mine = await podRoomOf(stage, 'u1');
+  const theirs = await podRoomOf(stage, 'u2');
+  const before = heard(theirs);
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+  // Posted while the bot was restarting, so it never saw them: a link, then a voice note.
+  const link = server.message('u1', mine, { at: minutesAgo(5) });
+  const note = server.message('u1', mine, { voiceSeconds: 7, at: minutesAgo(4) });
+  // Posted a moment ago: left for the ordinary handling, which is about to deal with it.
+  const fresh = server.message('u1', mine, { at: new Date() });
+
+  await catchUpRooms(guild, db, new Date());
+  assert.equal(link.removed, true, 'the typed message is removed');
+  assert.equal(note.removed, false);
+  assert.equal(heard(theirs), before + 1, 'the voice note is passed on late');
+  assert.equal(fresh.removed, false);
+
+  // Another pass passes nothing on again, and neither does Discord delivering the note late.
+  await catchUpRooms(guild, db, new Date());
+  await handleRoomMessage(note, db);
+  assert.equal(heard(theirs), before + 1);
+  await handleRoomMessage(fresh, db);
+  assert.equal(fresh.removed, true);
+});
+
 test('an emoji reaction on one copy of a note appears on the other copies', async () => {
   const copyInU2 = (await podRoomOf(stage, 'u2')).visible.find((post) => post.via);
   const copyInU3 = (await podRoomOf(stage, 'u3')).visible.find((post) => post.via);
@@ -254,8 +282,8 @@ test('when someone leaves the server both their rooms go, and their pod no longe
 test('someone who comes back to the server gets fresh rooms and takes the free seat in their old pod', async () => {
   await handleJoin(server.join('u3'), db);
   const room = await podRoomOf(stage, 'u3');
-  assert.equal(room.name, (await podRoomOf(stage, 'u1')).name);
-  assert.match(lastPost(room), /Welcome to Pod 5\d\d\.\*\* You are joining a pod that is already talking/);
+  assert.deepEqual([room.name, room.topic], ['your-pod', (await podRoomOf(stage, 'u1')).topic]);
+  assert.match(lastPost(room), /Welcome to your pod\.\*\* You are joining a pod that is already talking/);
   assert.match(podCard(room)?.content ?? '', /Coral Finch\*\* \(you\)/);
   assert.match(lastPost(await podRoomOf(stage, 'u1')), /\*\*Coral Finch\*\* has joined your pod/);
   assert.match(allPosts(await deskOf(stage, 'u3')), /Front desk/);
@@ -274,16 +302,16 @@ test('after launch, new sign-ups wait until there are enough for a pod, which th
   await signUp(stage, 'u8', { nickname: 'Hazel Moth', gender: 'man' });
   const waiting = await podRoomOf(stage, 'u7');
   assert.equal(waiting.name, 'waiting-room');
-  assert.match(lastPost(waiting), /\*\*2 of 3\*\* people are waiting for the next pod/);
+  assert.match(lastPost(waiting), /You will be placed in a pod soon/);
   assert.doesNotMatch(allPosts(stage.staff), /Opened from the waiting room/);
 
   await signUp(stage, 'u9', { nickname: 'Ivory Lark', gender: 'man' });
   assert.deepEqual(await counts(db, server.id), { signedUp: 9, waiting: 0, seated: 9, pods: 3 });
   const room = await podRoomOf(stage, 'u7');
-  assert.match(room.name, /^pod-/);
+  assert.equal(room.name, 'your-pod');
   // The order of names on a card carries no meaning.
   for (const name of ['Gold Wren', 'Hazel Moth', 'Ivory Lark']) assert.match(podCard(room)?.content ?? '', new RegExp(name));
-  assert.match(lastPost(room), /\*\*Pod 5\d\d is open\.\*\*/);
+  assert.match(lastPost(room), /\*\*Your pod is open\.\*\*/);
   assert.match(lastPost(stage.staff), /Opened from the waiting room:\nPod 5\d\d: male, (narrow|any) age, 3 members/);
 });
 

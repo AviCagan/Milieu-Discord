@@ -92,7 +92,7 @@ test('after a reset the same people sign up afresh, and the launch number applie
   await signUp(stage, 'b', { nickname: 'Blue Heron', gender: 'woman' });
   const room = await podRoomOf(stage, 'a');
   assert.equal(room.name, 'waiting-room');
-  assert.match(lastPost(room), /\*\*2 of 3\*\* people have signed up/);
+  assert.match(lastPost(room), /Pods will start soon, once we have enough people\./);
   assert.equal(server.categories.filter((category) => category.type === ChannelType.GuildCategory).length, 1);
 
   await signUp(stage, 'c', { nickname: 'Coral Finch', gender: 'woman' });

@@ -47,7 +47,7 @@ test('the members of a pod staff closed are not simply put back together', async
   for (const member of (await closePod(db, server.id, podId)) ?? []) await resetPodRoom(guild, db, member.id, 'Your pod has been closed.');
   await settlePods(guild, db);
   assert.deepEqual(await counts(db, server.id), { signedUp: 3, waiting: 3, seated: 0, pods: 0 });
-  assert.match(lastPost(await podRoomOf(stage, 'a')), /\*\*3 of 3\*\* people are waiting for the next pod/);
+  assert.match(lastPost(await podRoomOf(stage, 'a')), /You will be placed in a pod soon/);
 
   // Someone from outside lets a pod form, with one of the three left waiting for the next.
   await join('d');
@@ -85,7 +85,7 @@ test('someone the bot did not see come back is placed again once they press Get 
   );
   assert.match(told, /already signed up as \*\*Fern Otter\*\*/);
   assert.equal((await waitingMembers(db, server.id)).some((member) => member.nickname === 'Fern Otter'), true);
-  assert.match(lastPost(await podRoomOf(stage, 'f')), /\*\*3 of 3\*\* people are waiting/);
+  assert.match(lastPost(await podRoomOf(stage, 'f')), /You will be placed in a pod soon/);
 });
 
 test('starting up tidies after someone who left while the bot was offline, and their seat is filled', async () => {

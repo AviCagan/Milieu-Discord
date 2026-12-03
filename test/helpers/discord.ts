@@ -123,14 +123,17 @@ export class FakeRoom {
           posted.id,
           {
             id: posted.id,
-            author: { id: this.server.botId },
+            author: { id: this.server.botId, bot: true },
+            webhookId: posted.via ? 'webhook' : null,
             content: posted.content,
             createdTimestamp: 0,
             flags: { has: () => false },
             delete: async () => void (posted.deleted = true),
           } as unknown as Message,
         ]);
-        return new Map([...this.fromPeople, ...botPosts]);
+        // Messages that have been removed are no longer listed.
+        const stillThere = [...this.fromPeople].filter(([, message]) => !(message as unknown as { removed?: boolean }).removed);
+        return new Map([...stillThere, ...botPosts]);
       }
       const found = this.fromPeople.get(query);
       if (!found) throw new Error('Unknown Message');

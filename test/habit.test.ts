@@ -16,7 +16,6 @@ import {
 import { handleBack, runHabitSweep } from '../src/habit.js';
 import { handleLeave } from '../src/members.js';
 import { settlePods } from '../src/placement.js';
-import { podChannelName } from '../src/podNames.js';
 import { latestVoiceNoteBy, sendDuePrompts } from '../src/prompts.js';
 import { handleRoomMessage } from '../src/relay.js';
 import { testDb } from './helpers/db.js';
@@ -99,8 +98,8 @@ test('people who sign up once pods are open wait together, and see how many are 
   assert.equal(await podOf('d'), undefined);
   const room = await podRoomOf(stage, 'd');
   assert.equal(room.name, 'waiting-room');
-  assert.match(lastPost(room), /\*\*2 of 3\*\* people are waiting for the next pod\. It opens by itself when it is full/);
-  assert.match(lastPost(await podRoomOf(stage, 'e')), /\*\*2 of 3\*\* people are waiting/);
+  assert.match(lastPost(room), /You will be placed in a pod soon, as a seat opens up or once enough people are waiting for a new one\./);
+  assert.match(lastPost(await podRoomOf(stage, 'e')), /You will be placed in a pod soon/);
 });
 
 test('a quiet member is nudged at their front desk at two days and again at three, once each', async () => {
@@ -154,7 +153,7 @@ test('the freed seat goes to someone who was waiting, and the inactive member is
   // The newcomer sees the pod and is asked to say hello; the others are told who joined.
   const newcomer = await podRoomOf(stage, 'd');
   assert.match(podCard(newcomer)?.content ?? '', /Dusty Owl\*\* \(you\)/);
-  assert.match(lastPost(newcomer), /Welcome to Pod 5\d\d\.\*\* You are joining a pod that is already talking/);
+  assert.match(lastPost(newcomer), /Welcome to your pod\.\*\* You are joining a pod that is already talking/);
   assert.equal(newcomer.name, (await podRoomOf(stage, 'a')).name, "the newcomer's room takes the pod's name");
   assert.doesNotMatch(allPosts(newcomer), /Waiting room/);
   assert.match(lastPost(await podRoomOf(stage, 'a')), /\*\*Dusty Owl\*\* has joined your pod/);
@@ -162,7 +161,7 @@ test('the freed seat goes to someone who was waiting, and the inactive member is
 
   assert.deepEqual((await waitingMembers(db, server.id)).map((member) => member.nickname), ['Ember Wolf']);
   assert.deepEqual(await counts(db, server.id), { signedUp: 5, waiting: 1, seated: 3, pods: 1 });
-  assert.match(lastPost(await podRoomOf(stage, 'e')), /\*\*1 of 3\*\* people are waiting/);
+  assert.match(lastPost(await podRoomOf(stage, 'e')), /You will be placed in a pod soon/);
 });
 
 test('an inactive member is passed over for a free seat until they press "I’m back"', async () => {
@@ -173,7 +172,7 @@ test('an inactive member is passed over for a free seat until they press "I’m 
   assert.deepEqual(server.rolesOf('c'), [], 'the inactive role is lifted');
   assert.match(allPosts(stage.staff), /\*\*Coral Finch\*\* is back and waiting for a pod/);
   const waitingRoom = await podRoomOf(stage, 'c');
-  assert.match(lastPost(waitingRoom), /signed up as \*\*Coral Finch\*\*.*\*\*1 of 3\*\* people are waiting/s);
+  assert.match(lastPost(waitingRoom), /signed up as \*\*Coral Finch\*\*.*You will be placed in a pod soon/s);
   assert.deepEqual(waitingRoom.visible.at(-1)?.buttons, [], 'the button goes once it has been used');
   assert.match(await back('c'), /already on the waiting list/);
   assert.match(await back('d'), /already on the waiting list/, 'someone in a pod has nothing to come back from');
@@ -193,15 +192,15 @@ test('once pods are open, a full waiting room becomes a new pod by itself', asyn
   await join('f');
   await join('g');
   assert.equal(await podOf('g'), undefined);
-  assert.match(lastPost(await podRoomOf(stage, 'f')), /\*\*2 of 3\*\* people are waiting/);
+  assert.match(lastPost(await podRoomOf(stage, 'f')), /You will be placed in a pod soon/);
 
   await join('h');
   secondPod = (await podOf('h')) ?? 0;
   assert.notEqual(secondPod, firstPod);
   assert.deepEqual(await nicknames(secondPod), ['Fern Otter', 'Gold Wren', 'Hazel Moth']);
   const room = await podRoomOf(stage, 'f');
-  assert.equal(room.name, podChannelName(await podName(db, secondPod)));
-  assert.match(lastPost(room), /\*\*Pod 5\d\d is open\.\*\*/);
+  assert.deepEqual([room.name, room.topic], ['your-pod', `Pod ${await podName(db, secondPod)}`]);
+  assert.match(lastPost(room), /\*\*Your pod is open\.\*\*/);
   assert.ok(podCard(room)?.pinned);
   assert.match(
     allPosts(stage.staff),
@@ -224,7 +223,6 @@ test('two pods that have shrunk and together make one full pod are combined unde
   assert.deepEqual([await podOf('c'), await podOf('g')], [firstPod, secondPod], 'members who have blocked each other are not combined');
 
   await removeBlocks(db, await idOf('c'), await idOf('g'));
-  const oldName = (await podRoomOf(stage, 'g')).name;
   const oldNumbers = [await podName(db, firstPod), await podName(db, secondPod)];
   await settlePods(guild, db, 7);
 
@@ -236,11 +234,9 @@ test('two pods that have shrunk and together make one full pod are combined unde
   const name = await podName(db, combined);
   for (const userId of ['c', 'g', 'h']) {
     const room = await podRoomOf(stage, userId);
-    assert.equal(room.name, podChannelName(name));
-    assert.notEqual(room.name, oldName);
-    assert.equal(room.topic, `Pod ${name}`);
-    assert.match(lastPost(room), new RegExp(`Your pod has joined with another to make Pod ${name}\\.`));
-    const cards = room.visible.filter((post) => post.pinned && post.content.startsWith('**Pod '));
+    assert.deepEqual([room.name, room.topic], ['your-pod', `Pod ${name}`], "the room's description takes the new number");
+    assert.match(lastPost(room), /\*\*Your pod has joined with another\.\*\* Say hello to your new pod-mates/);
+    const cards = room.visible.filter((post) => post.pinned && post.content.startsWith('**Your pod**'));
     assert.equal(cards.length, 1, 'the old pod card is replaced by the new one');
     // The order of names on a card carries no meaning.
     for (const mate of ['Coral Finch', 'Gold Wren', 'Hazel Moth']) assert.match(cards[0]?.content ?? '', new RegExp(mate));

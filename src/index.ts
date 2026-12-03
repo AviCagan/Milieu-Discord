@@ -32,7 +32,7 @@ import {
 import { handleBack, runHabitSweep } from './habit.js';
 import { handleJoin, handleLeave, syncRooms } from './members.js';
 import { sendDuePrompts } from './prompts.js';
-import { handleRoomMessage, mirrorReaction } from './relay.js';
+import { catchUpRooms, handleRoomMessage, mirrorReaction } from './relay.js';
 import {
   REPORT_ACT_PREFIX,
   REPORT_FORM_PREFIX,
@@ -148,7 +148,10 @@ async function tick(): Promise<void> {
     const guild = client.guilds.cache.get(guildId);
     if (!guild) continue;
     guarded(`send prompts in ${guild.name}`, () => sendDuePrompts(guild, db, now));
-    if (ticks % SWEEP_EVERY_TICKS === 0) guarded(`check quiet members in ${guild.name}`, () => runHabitSweep(guild, db, now));
+    if (ticks % SWEEP_EVERY_TICKS === 0) {
+      guarded(`check quiet members in ${guild.name}`, () => runHabitSweep(guild, db, now));
+      guarded(`catch up on rooms in ${guild.name}`, () => catchUpRooms(guild, db, now));
+    }
   }
   if (ticks % DIGEST_EVERY_TICKS === 0) await postDueDigests(now);
 }
@@ -157,9 +160,12 @@ client.once(Events.ClientReady, (ready) => {
   console.log(`Ready as ${ready.user.tag} in ${ready.guilds.cache.size} server(s).`);
   for (const guild of ready.guilds.cache.values()) {
     guarded(`register commands in ${guild.name}`, () => registerCommands(guild));
-    // Put back any member rooms that went missing while the bot was offline.
+    // Put back any member rooms that went missing while the bot was offline, then catch up on them.
     guarded(`sync rooms in ${guild.name}`, async () => {
-      if (await isSetUp(guild.id)) await syncRooms(guild, db);
+      if (!(await isSetUp(guild.id))) return;
+      await syncRooms(guild, db);
+      // Whatever was posted in members' rooms while the bot was offline is dealt with now.
+      await catchUpRooms(guild, db, new Date());
     });
   }
   setInterval(() => guarded('run the minute tick', tick), TICK_MS);

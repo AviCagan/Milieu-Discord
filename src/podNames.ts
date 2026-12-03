@@ -18,12 +18,7 @@ export function podNumbers(count: number, taken: Iterable<string>, random: () =>
   return numbers;
 }
 
-/** How a pod is named to its members and to staff: "Pod 547". */
+/** How a pod is named to staff, and in the description of its members' rooms: "Pod 547". Members just see "your pod". */
 export function podTitle(name: string): string {
   return `Pod ${name}`;
-}
-
-/** The pod's name as a Discord channel name: "pod-547". */
-export function podChannelName(name: string): string {
-  return `pod-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}`;
 }
