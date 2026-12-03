@@ -27,9 +27,8 @@ export async function createPod(options: {
   guild: Guild;
   members: GuildMember[];
   mode: RelayMode;
-  ageRestricted: boolean;
 }): Promise<Pod> {
-  const { guild, members, mode, ageRestricted } = options;
+  const { guild, members, mode } = options;
   const botId = guild.client.user.id;
   const everyone = guild.roles.everyone.id;
   const identities = testIdentities(members.length);
@@ -43,7 +42,7 @@ export async function createPod(options: {
     ],
   });
 
-  const pod: Pod = { guildId: guild.id, categoryId: category.id, rooms: [], mode, ageRestricted, automodRuleId: null };
+  const pod: Pod = { guildId: guild.id, categoryId: category.id, rooms: [], mode, automodRuleId: null };
   const channels: TextChannel[] = [];
 
   for (const [index, member] of members.entries()) {
@@ -53,7 +52,6 @@ export async function createPod(options: {
       name: ROOM_NAME,
       type: ChannelType.GuildText,
       parent: category.id,
-      nsfw: ageRestricted,
       permissionOverwrites: [
         { id: everyone, type: OverwriteType.Role, deny: ['ViewChannel'] },
         { id: botId, type: OverwriteType.Member, allow: [...BOT_ROOM_ALLOW] },

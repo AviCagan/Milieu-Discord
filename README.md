@@ -15,7 +15,6 @@ Each member gets a private room that only they and the bot can see. When a membe
 - Typed messages in a pod room are removed, and notes over the limit (10 minutes by default) are not passed on.
 - Standard emoji reactions are mirrored between the copies of a note.
 - `/pilot-test automod` turns Discord's own text block on or off.
-- Rooms are age-restricted unless you say otherwise.
 
 Not in the prototype yet: intake, matching, the activity log and digest, prompts, nudges, the replace vote and check-ins.
 
@@ -55,18 +54,15 @@ You need three accounts in the test server:
 
 Run the commands from any channel the ordinary accounts cannot see.
 
-| Step | Do this | Write down |
-| --- | --- | --- |
-| 1 | `/pilot-test setup` with the two ordinary accounts | Does each phone show exactly one room? |
-| 2 | Open the room on each phone | Any age prompt or block? What did it ask for? Is iPhone different from Android? |
-| 3 | Send a voice note from each phone in mode `webhook-voice` | On the other phone: does it play as a voice note or as a file? Does it show the pod name and avatar? What appears when you tap the name? |
-| 4 | Repeat step 3 after `/pilot-test mode` for `bot-voice`, `forward` and `webhook-file` | The same three answers for each mode. Note any error the bot posts. |
-| 5 | Type a text message in the room | Is it removed? Did the other phone see or get notified of anything? |
-| 6 | `/pilot-test automod enabled:True`, then type text and send a voice note | Is the text stopped before it posts? Does the voice note still go through? |
-| 7 | On an ordinary account, open the room's member list, then try an @mention and a search for the other tester's name | Who is listed? Can the other tester be found at all? |
-| 8 | React to a note with an emoji | Does the reaction appear on the other phone? |
-| 9 | Set `NOTE_CAP_SECONDS=20` in `.env`, restart, and send a 30-second note | Is it held back, with a reason shown to the sender? |
-| 10 | `/pilot-test teardown` | Are the rooms gone? |
+1. Run `/pilot-test setup` with the two ordinary accounts, then open the new room on each phone.
+2. Send a voice note from each phone. The first mode is `webhook-voice`.
+3. Run `/pilot-test mode` for `bot-voice`, then `forward`, then `webhook-file`, sending a voice note from each phone after every switch.
+4. Type a text message in the room.
+5. Run `/pilot-test automod enabled:True`, then type text and send a voice note from an ordinary account.
+6. On an ordinary account, open the room's member list, then try an @mention and a search for the other tester's name.
+7. React to a note with an emoji.
+8. Set `NOTE_CAP_SECONDS=20` in `.env`, restart the bot, and send a 30-second note.
+9. Run `/pilot-test teardown`.
 
 `/pilot-test status` shows the current mode and rooms at any time.
 

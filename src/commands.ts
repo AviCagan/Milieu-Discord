@@ -27,9 +27,6 @@ export const pilotTestCommand = (() => {
         option.setName(name).setDescription(`Tester ${index + 1}`).setRequired(index < 2),
       );
     }
-    sub.addBooleanOption((option) =>
-      option.setName('age_restricted').setDescription('Mark the rooms age-restricted (default: yes)'),
-    );
     return sub;
   });
 
@@ -87,13 +84,9 @@ export async function handlePilotTest(
         guild,
         members: [...members.values()],
         mode: config.defaultMode,
-        ageRestricted: interaction.options.getBoolean('age_restricted') ?? true,
       });
       store.setPod(created);
-      await interaction.editReply(
-        `Created ${created.rooms.length} pod rooms. Relay mode: \`${created.mode}\`. ` +
-          `Age-restricted: ${created.ageRestricted ? 'yes' : 'no'}.`,
-      );
+      await interaction.editReply(`Created ${created.rooms.length} pod rooms. Relay mode: \`${created.mode}\`.`);
       return;
     }
 
@@ -138,7 +131,6 @@ export async function handlePilotTest(
       await interaction.editReply({
         content: [
           `Relay mode: \`${pod.mode}\``,
-          `Age-restricted rooms: ${pod.ageRestricted ? 'yes' : 'no'}`,
           `Text block: ${pod.automodRuleId ? 'on' : 'off'}`,
           `Note limit: ${config.noteCapSeconds} seconds`,
           ...rooms,

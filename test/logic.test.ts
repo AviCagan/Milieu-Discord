@@ -13,7 +13,6 @@ const pod: Pod = {
   guildId: 'g1',
   categoryId: 'c0',
   mode: 'webhook-voice',
-  ageRestricted: true,
   automodRuleId: null,
   rooms: [
     { channelId: 'c1', memberId: 'm1', podName: 'Quiet Maple', avatarUrl: 'https://example.com/0.png' },

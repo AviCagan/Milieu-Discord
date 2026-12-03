@@ -15,7 +15,6 @@ export interface Pod {
   categoryId: string;
   rooms: Room[];
   mode: RelayMode;
-  ageRestricted: boolean;
   automodRuleId: string | null;
 }
 
