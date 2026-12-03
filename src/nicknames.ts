@@ -1,11 +1,47 @@
+import { fileURLToPath } from 'node:url';
 import { shuffle } from './random.js';
 
-/** The colours a member can pick. They are Discord's own default avatars, so nothing has to be hosted. */
-export const AVATARS = ['Blue', 'Grey', 'Green', 'Orange', 'Red', 'Pink'] as const;
+/**
+ * A member's profile picture is one of these pictures on one of these colours. The images are
+ * drawn by `scripts/make-avatars.py`, which lists the same names in the same order, and are
+ * kept in `assets/avatars` as, for example, `sun-blue.png`.
+ */
+export const PICTURES = [
+  'Sun', 'Moon', 'Star', 'Heart', 'Cloud', 'Umbrella', 'Snowflake', 'Flower', 'Clover', 'Music',
+  'Anchor', 'Bolt', 'Horse', 'Flag', 'Plane', 'Gear', 'Crown', 'Castle', 'Diamond', 'Sparkle',
+] as const;
+export const COLOURS = ['Blue', 'Grey', 'Green', 'Orange', 'Red', 'Pink'] as const;
 
-export function avatarUrl(index: number): string {
-  return `https://cdn.discordapp.com/embed/avatars/${index % AVATARS.length}.png`;
+/** How many different profile pictures there are. A member's is stored as one number below this. */
+export const AVATAR_COUNT = PICTURES.length * COLOURS.length;
+
+export const avatarOf = (picture: number, colour: number): number => picture * COLOURS.length + colour;
+
+/** Which picture and which colour an avatar number stands for. */
+export function avatarParts(avatar: number): { picture: number; colour: number } {
+  const index = ((avatar % AVATAR_COUNT) + AVATAR_COUNT) % AVATAR_COUNT;
+  return { picture: Math.floor(index / COLOURS.length), colour: index % COLOURS.length };
 }
+
+/** "Sun on Blue", for telling a member what they have picked. */
+export function avatarName(avatar: number): string {
+  const { picture, colour } = avatarParts(avatar);
+  return `${PICTURES[picture]} on ${COLOURS[colour]}`;
+}
+
+// Discord fetches a voice note's picture from a public web address, so the images are served
+// straight from the public repository. Set AVATAR_BASE_URL to serve them from somewhere else.
+const AVATAR_BASE_URL = (
+  process.env.AVATAR_BASE_URL || 'https://raw.githubusercontent.com/AviCagan/milieu-discord/main/assets/avatars'
+).replace(/\/+$/, '');
+
+export function avatarUrl(avatar: number): string {
+  const { picture, colour } = avatarParts(avatar);
+  return `${AVATAR_BASE_URL}/${PICTURES[picture]?.toLowerCase()}-${COLOURS[colour]?.toLowerCase()}.png`;
+}
+
+/** The image that shows every picture and colour, for the sign-up step where one is chosen. */
+export const AVATAR_SHEET = fileURLToPath(new URL('../assets/avatars/sheet.png', import.meta.url));
 
 const MIN_LENGTH = 3;
 const MAX_LENGTH = 24;

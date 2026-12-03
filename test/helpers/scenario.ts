@@ -8,9 +8,16 @@ import {
   setReportsChannel,
   setStaffChannel,
 } from '../../src/db/store.js';
-import { INTAKE_NICK_PREFIX, handleIntakeForm, handleNicknamePick, intakeMessage } from '../../src/intake.js';
+import {
+  INTAKE_LOOK_DONE,
+  INTAKE_NICK_PREFIX,
+  handleIntakeForm,
+  handleLookDone,
+  handleNicknamePick,
+  intakeMessage,
+} from '../../src/intake.js';
 import { createFrontChannels, createStaffChannel } from '../../src/rooms.js';
-import { buttonLabels, type FakeRoom, type FakeServer } from './discord.js';
+import { buttonLabels, optionLabels, type FakeRoom, type FakeServer } from './discord.js';
 
 /** What the three story tests share: a server that has been set up, and people signing up in it. */
 
@@ -52,19 +59,23 @@ export interface Form {
   adult?: boolean;
   /** The person's Discord username, which their nickname must not give away. */
   discordName?: string;
+  /** Their answer to the loneliness question, 1 (never) to 5 (often or always). */
+  lonely?: number;
 }
 
-/** What someone was shown: the words, and the labels of the buttons under them. */
+/** What someone was shown: the words, the labels of the buttons under them, and the choices in any lists. */
 export interface Shown {
   told: string;
   buttons: string[];
+  options: string[];
 }
 
 function screen(): { shown: Shown; say: (message: string | { content?: string; components?: unknown }) => Promise<void> } {
-  const shown: Shown = { told: '', buttons: [] };
+  const shown: Shown = { told: '', buttons: [], options: [] };
   const say = async (message: string | { content?: string; components?: unknown }) => {
     shown.told = typeof message === 'string' ? message : (message.content ?? '');
     shown.buttons = typeof message === 'string' ? [] : buttonLabels(message.components);
+    shown.options = typeof message === 'string' ? [] : optionLabels(message.components);
   };
   return { shown, say };
 }
@@ -83,6 +94,7 @@ export async function submitForm(stage: Stage, userId: string, form: Omit<Form, 
       fields: {
         getCheckbox: () => form.adult ?? true,
         getStringSelectValues: (id: string) => ({ gender: [form.gender], age: ['1'], interests: ['Music', 'Books'] })[id] ?? [],
+        getRadioGroup: () => String(form.lonely ?? 3),
       },
       deferReply: async () => undefined,
       editReply: say,
@@ -100,11 +112,14 @@ export async function pressIntake(
   customId: string,
   handler: (interaction: ButtonInteraction<'cached'>, db: Db) => Promise<void>,
   discordName?: string,
+  /** What was chosen, when the thing pressed is a list. */
+  values: string[] = [],
 ): Promise<Shown> {
   const { shown, say } = screen();
   await handler(
     {
       customId,
+      values,
       channelId: stage.intake.id,
       user: { id: userId, ...(discordName ? { username: discordName } : {}) },
       member: stage.server.member(userId),
@@ -124,13 +139,15 @@ export async function pressIntake(
 }
 
 /**
- * Sign up as this person: the form, then their nickname. Returns the last thing they were told,
+ * Sign up as this person: the form, the picture, then their nickname. Returns the last thing they were told,
  * which for a refused form is the reason.
  */
 export async function signUp(stage: Stage, userId: string, form: Form): Promise<string> {
-  const afterForm = await submitForm(stage, userId, form);
+  let shown = await submitForm(stage, userId, form);
+  // The picture they were given at random is kept, and they go straight on to the nickname.
+  if (shown.told.includes('Pick your picture')) shown = await pressIntake(stage, userId, INTAKE_LOOK_DONE, handleLookDone, form.discordName);
   const member = await memberByUser(stage.db, stage.server.id, userId);
-  if (!member || !afterForm.told.includes('pick your nickname')) return afterForm.told;
+  if (!member || !shown.told.includes('pick your nickname')) return shown.told;
   // The names on offer are random, so the one this test wants is put among them, then picked.
   await setNicknameOffers(stage.db, member.id, [[form.nickname, 'Spare Name One', 'Spare Name Two']]);
   return (await pressIntake(stage, userId, `${INTAKE_NICK_PREFIX}${form.nickname}`, handleNicknamePick, form.discordName)).told;

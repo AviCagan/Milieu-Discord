@@ -31,6 +31,7 @@ import { DESK_REPORT } from '../src/desk.js';
 import { buildExport } from '../src/export.js';
 import { eraseFromPilot, handleJoin, handleLeave, resetPodRoom, restoreToPilot } from '../src/members.js';
 import { settlePods } from '../src/placement.js';
+import { avatarUrl } from '../src/nicknames.js';
 import { handleRoomMessage } from '../src/relay.js';
 import {
   REPORT_ACT_PREFIX,
@@ -43,7 +44,7 @@ import {
   handleReportStart,
   handleReportWho,
 } from '../src/reports.js';
-import { BLOCK_EMOJI, handleBlockReaction } from '../src/safety.js';
+import { BLOCK_EMOJI, handleBlockReaction, handleBlockReactionRemoved } from '../src/safety.js';
 import { buildDigest } from '../src/staff.js';
 import { testDb } from './helpers/db.js';
 import { FakeServer, type FakeRoom } from './helpers/discord.js';
@@ -193,14 +194,17 @@ async function settle(userId: string, reportId: number, action: 'warn' | 'remove
   return told;
 }
 
-async function react(userId: string, room: FakeRoom, messageId: string, emoji: string): Promise<boolean> {
-  return handleBlockReaction(
+async function react(userId: string, room: FakeRoom, messageId: string, emoji: string, off = false): Promise<boolean> {
+  return (off ? handleBlockReactionRemoved : handleBlockReaction)(
     { emoji: { id: null, name: emoji }, message: { id: messageId, channelId: room.id } } as unknown as MessageReaction,
     { id: userId } as User,
     guild,
     db,
   );
 }
+
+/** Take a reaction off again. */
+const unreact = (userId: string, room: FakeRoom, messageId: string, emoji: string) => react(userId, room, messageId, emoji, true);
 
 const reportCount = async () => (await db.query('select id from member_reports')).length;
 
@@ -274,7 +278,7 @@ test('reporting asks which member, then which of their voice notes, then for a f
   assert.deepEqual(card?.buttons, ['Warn', 'Remove from pod', 'Remove from server', 'Dismiss']);
   assert.deepEqual(note?.via, {
     username: `Blue Heron · report #${firstReport}`,
-    avatarURL: `https://cdn.discordapp.com/embed/avatars/${(await memberByUser(db, server.id, 'b'))?.avatar}.png`,
+    avatarURL: avatarUrl((await memberByUser(db, server.id, 'b'))?.avatar ?? -1),
     voiceNote: true,
   });
 
@@ -441,7 +445,9 @@ test('the export gives staff every answer and every member as spreadsheets, unde
   assert.ok(answers.includes(`Blue Heron,weekly,1,${podId},${name},3,3,3,3,3,,,,${today}`));
   // The exit survey has its own questions, and no week.
   assert.ok(answers.includes(`Coral Finch,exit,,${podId},${name},,,,,1,1,1,1,${today}`));
-  assert.equal(answers.length, 1 + 6, 'one row for each form filled in');
+  // Everyone answered the loneliness question while signing up, including Zinc Lynx, who is not in a pod.
+  assert.ok(answers.includes(`Zinc Lynx,baseline,,,,,,,,3,,,,${today}`));
+  assert.equal(answers.length, 1 + 4 + 6, 'one row for each form filled in');
 
   const members = files.members.trimEnd().split('\r\n');
   assert.equal(
@@ -454,7 +460,7 @@ test('the export gives staff every answer and every member as spreadsheets, unde
   assert.match(members[4] ?? '', new RegExp(`^Zinc Lynx,male,25-34,Music; Books,${today},waiting,,,,,0,0,$`));
 });
 
-test('a block stops notes passing between two members in both directions, and staff can lift it', async () => {
+test('muting stops notes passing between two members in both directions, and taking the reaction off undoes it', async () => {
   await speak('a');
   const room = await podRoomOf(stage, 'c');
   const fromAmber = room.visible.find((post) => post.via?.username === 'Amber Fox');
@@ -466,7 +472,7 @@ test('a block stops notes passing between two members in both directions, and st
   assert.equal((await db.query('select 1 from blocks')).length, 0);
 
   assert.equal(await react('c', room, fromAmber.id, BLOCK_EMOJI), true);
-  assert.match(lastPost(await deskOf(stage, 'c')), /no longer hear \*\*Amber Fox\*\*/);
+  assert.match(lastPost(await deskOf(stage, 'c')), /no longer hear \*\*Amber Fox\*\*.*Take the 🔇 off their note to undo this/s);
   assert.match(lastPost(stage.staff), /Block\*\* in Pod 5\d\d: \*\*Coral Finch\*\* blocked \*\*Amber Fox/);
 
   const count = async (userId: string) => heard(await podRoomOf(stage, userId));
@@ -478,10 +484,37 @@ test('a block stops notes passing between two members in both directions, and st
   assert.equal(await count('a'), before.a, 'and Amber Fox no longer hears Coral Finch');
   assert.equal(await count('b'), before.b + 2);
 
-  // What `/pilot unblock` does.
-  assert.equal(await removeBlocks(db, await idOf('a'), await idOf('c')), 1);
+  // Taking the reaction off lifts the mute, and they hear each other from then on.
+  assert.equal(await unreact('c', room, fromAmber.id, '👍'), false);
+  assert.equal(await unreact('admin', room, fromAmber.id, BLOCK_EMOJI), true);
+  assert.equal((await db.query('select 1 from blocks')).length, 1, "staff taking a reaction off in someone's room changes nothing");
+  assert.equal(await unreact('c', room, fromAmber.id, BLOCK_EMOJI), true);
+  assert.match(lastPost(await deskOf(stage, 'c')), /You will hear \*\*Amber Fox\*\* again from now on, and they will hear you\./);
+  assert.match(lastPost(stage.staff), /Unblock\*\* in Pod 5\d\d: \*\*Coral Finch\*\* unmuted \*\*Amber Fox/);
   await speak('a');
   assert.equal(await count('c'), before.c + 1, 'they hear each other again');
+  await speak('c');
+  assert.equal(await count('a'), before.a + 1);
+  // Taking it off a second time does nothing more.
+  const deskPosts = (await deskOf(stage, 'c')).visible.length;
+  await unreact('c', room, fromAmber.id, BLOCK_EMOJI);
+  assert.equal((await deskOf(stage, 'c')).visible.length, deskPosts);
+
+  // If each has muted the other, one of them undoing theirs is not enough.
+  await react('c', room, fromAmber.id, BLOCK_EMOJI);
+  const fromCoral = (await podRoomOf(stage, 'a')).visible.find((post) => post.via?.username === 'Coral Finch');
+  assert.ok(fromCoral);
+  await react('a', await podRoomOf(stage, 'a'), fromCoral.id, BLOCK_EMOJI);
+  await unreact('c', room, fromAmber.id, BLOCK_EMOJI);
+  assert.match(lastPost(await deskOf(stage, 'c')), /They have muted you as well/);
+  const muted = await count('c');
+  await speak('a');
+  assert.equal(await count('c'), muted, 'still muted from the other side');
+
+  // What `/pilot unblock` does: staff lift whatever is left between the two.
+  assert.equal(await removeBlocks(db, await idOf('a'), await idOf('c')), 1);
+  await speak('a');
+  assert.equal(await count('c'), muted + 1);
 });
 
 test('removing a member from their pod frees the seat for someone waiting, and they are not placed again', async () => {

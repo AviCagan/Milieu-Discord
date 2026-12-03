@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pilotCommand, renderHelp } from '../src/commands.js';
 import { loadConfig } from '../src/config.js';
 import { connectionOptions } from '../src/db/client.js';
@@ -13,7 +13,19 @@ import type { Member } from '../src/db/store.js';
 import { renderPodCard } from '../src/podCard.js';
 import { podNumbers, podTitle } from '../src/podNames.js';
 import { seeded } from '../src/random.js';
-import { ALL_NICKNAMES, avatarUrl, cleanNickname, pickOffers } from '../src/nicknames.js';
+import {
+  ALL_NICKNAMES,
+  AVATAR_COUNT,
+  AVATAR_SHEET,
+  COLOURS,
+  PICTURES,
+  avatarName,
+  avatarOf,
+  avatarParts,
+  avatarUrl,
+  cleanNickname,
+  pickOffers,
+} from '../src/nicknames.js';
 import { DEFAULT_SETTINGS, mergeSettings, numberSettingProblem, parseInterests } from '../src/settings.js';
 import { renderDigest, splitMessage } from '../src/staff.js';
 import { combinedRecipe } from '../src/matching.js';
@@ -61,9 +73,22 @@ test('pod names are tidied and held to one or two plain words', () => {
   }
 });
 
-test('avatar colours map onto Discord default avatars', () => {
-  assert.equal(avatarUrl(0), 'https://cdn.discordapp.com/embed/avatars/0.png');
-  assert.equal(avatarUrl(7), 'https://cdn.discordapp.com/embed/avatars/1.png');
+test('a profile picture is one of twenty pictures on one of six colours, and every one of them exists', () => {
+  assert.deepEqual([PICTURES.length, COLOURS.length, AVATAR_COUNT], [20, 6, 120]);
+  assert.match(avatarUrl(0), /^https:\/\/.+\/assets\/avatars\/sun-blue\.png$/);
+  assert.match(avatarUrl(avatarOf(12, 2)), /\/horse-green\.png$/);
+  assert.equal(avatarName(avatarOf(12, 2)), 'Horse on Green');
+  assert.deepEqual(avatarParts(avatarOf(19, 5)), { picture: 19, colour: 5 });
+  // A number from before there were pictures, or one out of range, still gives a real picture.
+  assert.match(avatarUrl(7), /\/moon-grey\.png$/);
+  assert.match(avatarUrl(-1), /\/sparkle-pink\.png$/);
+  // Every picture the bot can name is in the repository, along with the sheet that shows them all.
+  const folder = dirname(AVATAR_SHEET);
+  assert.ok(existsSync(AVATAR_SHEET));
+  for (let avatar = 0; avatar < AVATAR_COUNT; avatar += 1) {
+    const file = avatarUrl(avatar).split('/').at(-1) ?? '';
+    assert.ok(existsSync(join(folder, file)), file);
+  }
 });
 
 test('the note limit passes a note of exactly the limit and stops a longer one', () => {

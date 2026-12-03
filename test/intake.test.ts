@@ -1,15 +1,28 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
+import type { ButtonInteraction } from 'discord.js';
 import type { Db } from '../src/db/client.js';
 import { counts, memberByUser, unavailableNicknames } from '../src/db/store.js';
-import { INTAKE_NICK_PREFIX, INTAKE_NICK_REFRESH, INTAKE_START, handleIntakeStart, handleNicknamePick, handleNicknameRefresh } from '../src/intake.js';
+import {
+  INTAKE_COLOUR,
+  INTAKE_LOOK_DONE,
+  INTAKE_NICK_PREFIX,
+  INTAKE_NICK_REFRESH,
+  INTAKE_PICTURE,
+  INTAKE_START,
+  handleIntakeStart,
+  handleLookDone,
+  handleLookPick,
+  handleNicknamePick,
+  handleNicknameRefresh,
+} from '../src/intake.js';
 import { renameMember } from '../src/members.js';
-import { ALL_NICKNAMES } from '../src/nicknames.js';
+import { ALL_NICKNAMES, avatarOf } from '../src/nicknames.js';
 import { testDb } from './helpers/db.js';
 import { FakeServer } from './helpers/discord.js';
 import { allPosts, deskOf, lastPost, podRoomOf, pressIntake, setUp, submitForm, type Stage } from './helpers/scenario.js';
 
-/** A fifth story: signing up by answering the form and then choosing one of the nicknames on offer. */
+/** A fifth story: signing up by answering the form, choosing a picture, and then choosing one of the nicknames on offer. */
 
 let db: Db;
 let stage: Stage;
@@ -22,6 +35,11 @@ const namesIn = (buttons: string[]) => buttons.filter((label) => !label.startsWi
 const refreshIn = (buttons: string[]) => buttons.find((label) => label.startsWith('Show five others'));
 const refresh = (userId: string) => pressIntake(stage, userId, INTAKE_NICK_REFRESH, handleNicknameRefresh);
 const pick = (userId: string, name: string) => pressIntake(stage, userId, `${INTAKE_NICK_PREFIX}${name}`, handleNicknamePick);
+/** Press "Next" under the picture, which leads to the nicknames. */
+const next = (userId: string) => pressIntake(stage, userId, INTAKE_LOOK_DONE, handleLookDone);
+/** Choose from the picture list or the colour list. */
+const choose = (userId: string, list: string, value: string) =>
+  pressIntake(stage, userId, list, handleLookPick as unknown as (interaction: ButtonInteraction<'cached'>, db: Db) => Promise<void>, undefined, [value]);
 
 before(async () => {
   db = await testDb();
@@ -33,8 +51,26 @@ after(() => db.close());
 let firstFive: string[] = [];
 const seenByA: string[] = [];
 
-test('after the form a person is offered five nicknames, and is not signed up until they pick one', async () => {
-  const shown = await submitForm(stage, 'a', form);
+test('after the form a person picks a picture and a colour from the lists', async () => {
+  const shown = await submitForm(stage, 'a', { ...form, lonely: 4 });
+  assert.match(shown.told, /Pick your picture.*Yours is \*\*\w+ on \w+\*\* at the moment/s);
+  assert.equal(shown.options.length, 20 + 6, 'twenty pictures and six colours');
+  assert.deepEqual(shown.options.slice(0, 3), ['1  Sun', '2  Moon', '3  Star']);
+  assert.deepEqual(shown.buttons, ['Next: pick a nickname']);
+  // The loneliness answer from the form is already on record.
+  const member = await memberByUser(db, server.id, 'a');
+  assert.deepEqual(await db.query("select value from answers where member_id = $1 and survey = 'baseline'", [member?.id]), [{ value: 4 }]);
+
+  await choose('a', INTAKE_PICTURE, '12');
+  assert.match((await choose('a', INTAKE_COLOUR, '2')).told, /Yours is \*\*Horse on Green\*\*/);
+  assert.match((await choose('a', INTAKE_PICTURE, '99')).told, /Horse on Green/, 'a choice that does not exist changes nothing');
+  assert.equal((await memberByUser(db, server.id, 'a'))?.avatar, avatarOf(12, 2));
+  // Coming back before going on shows the picture step again.
+  assert.match((await pressIntake(stage, 'a', INTAKE_START, handleIntakeStart)).told, /Pick your picture.*Horse on Green/s);
+});
+
+test('then five nicknames are offered, and the person is not signed up until they pick one', async () => {
+  const shown = await next('a');
   assert.match(shown.told, /Last step: pick your nickname.*nobody else can have the same one.*five others 3 more times/s);
   firstFive = namesIn(shown.buttons);
   assert.equal(firstFive.length, 5);
@@ -72,10 +108,12 @@ test('five others can be asked for three times and no more, and no name is shown
 let fiveForB: string[] = [];
 
 test('two people choosing at the same time are never offered the same nickname', async () => {
-  fiveForB = namesIn((await submitForm(stage, 'b', form)).buttons);
+  await submitForm(stage, 'b', form);
+  fiveForB = namesIn((await next('b')).buttons);
   assert.equal(fiveForB.length, 5);
   assert.ok(fiveForB.every((name) => !seenByA.includes(name)));
-  const [forB, forC] = await Promise.all([refresh('b'), submitForm(stage, 'c', form)]);
+  await submitForm(stage, 'c', form);
+  const [forB, forC] = await Promise.all([refresh('b'), next('c')]);
   const all = [...seenByA, ...fiveForB, ...namesIn(forB.buttons), ...namesIn(forC.buttons)];
   assert.equal(new Set(all).size, all.length);
   fiveForB = namesIn(forB.buttons);
@@ -99,8 +137,10 @@ test('picking a nickname completes the sign-up, and the names not chosen go back
   assert.deepEqual(shown.buttons, []);
   const member = await memberByUser(db, server.id, 'a');
   assert.deepEqual([member?.signedUp, member?.nickname, member?.nicknameOffers], [true, nicknameOfA, []]);
+  assert.equal(member?.avatar, avatarOf(12, 2), 'with the picture they chose');
   assert.match(lastPost(await podRoomOf(stage, 'a')), new RegExp(`signed up as \\*\\*${nicknameOfA}\\*\\*`));
-  assert.match(allPosts(await deskOf(stage, 'a')), /Front desk.*colour.*How often do you feel lonely/s);
+  assert.equal((await deskOf(stage, 'a')).visible.length, 1, 'the front desk has nothing left to ask');
+  assert.match(allPosts(await deskOf(stage, 'a')), /Front desk/);
   assert.match(lastPost(stage.staff), new RegExp(`Sign-up 1: \\*\\*${nicknameOfA}\\*\\*`));
 
   const kept = (await unavailableNicknames(db, server.id)).map((name) => name.toLowerCase());

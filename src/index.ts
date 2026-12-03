@@ -16,16 +16,17 @@ import { connect } from './db/client.js';
 import { migrate } from './db/schema.js';
 import { counts, getGuildSettings, guildsWithStaffChannel, setLastDigestOn } from './db/store.js';
 import {
-  BASELINE_LONELY,
-  INTAKE_AVATAR,
+  INTAKE_COLOUR,
   INTAKE_FORM,
+  INTAKE_LOOK_DONE,
   INTAKE_NICK_PREFIX,
   INTAKE_NICK_REFRESH,
+  INTAKE_PICTURE,
   INTAKE_START,
-  handleAvatarPick,
-  handleBaselineAnswer,
   handleIntakeForm,
   handleIntakeStart,
+  handleLookDone,
+  handleLookPick,
   handleNicknamePick,
   handleNicknameRefresh,
 } from './intake.js';
@@ -44,7 +45,7 @@ import {
   handleReportStart,
   handleReportWho,
 } from './reports.js';
-import { handleBlockReaction } from './safety.js';
+import { handleBlockReaction, handleBlockReactionRemoved } from './safety.js';
 import { buildDigest, notifyStaff } from './staff.js';
 import { BACK_BUTTON } from './waiting.js';
 
@@ -113,10 +114,10 @@ async function routeInteraction(interaction: Interaction): Promise<void> {
     await handleIntakeForm(interaction, db);
   } else if (interaction.isStringSelectMenu() && interaction.customId === KEEP_PICK) {
     await handleKeepPick(interaction, db);
-  } else if (interaction.isStringSelectMenu() && interaction.customId === INTAKE_AVATAR) {
-    await handleAvatarPick(interaction, db);
-  } else if (interaction.isStringSelectMenu() && interaction.customId === BASELINE_LONELY) {
-    await handleBaselineAnswer(interaction, db);
+  } else if (interaction.isStringSelectMenu() && (interaction.customId === INTAKE_PICTURE || interaction.customId === INTAKE_COLOUR)) {
+    await handleLookPick(interaction, db);
+  } else if (interaction.isButton() && interaction.customId === INTAKE_LOOK_DONE) {
+    await handleLookDone(interaction, db);
   }
 }
 
@@ -205,6 +206,14 @@ client.on(Events.MessageReactionAdd, (reaction, user) =>
     // A block reaction is acted on and never copied to the rest of the pod.
     if (guild && user.id !== client.user?.id && (await handleBlockReaction(reaction, user, guild, db))) return;
     await mirrorReaction(reaction, user, db, client);
+  }),
+);
+
+client.on(Events.MessageReactionRemove, (reaction, user) =>
+  guarded('handle a reaction being taken off', async () => {
+    const guild = reaction.message.guildId ? client.guilds.cache.get(reaction.message.guildId) : undefined;
+    // Taking the mute reaction off lifts the mute. Other reactions are left as they were mirrored.
+    if (guild && user.id !== client.user?.id) await handleBlockReactionRemoved(reaction, user, guild, db);
   }),
 );
 

@@ -986,6 +986,15 @@ export async function addBlock(db: Db, blockerId: number, blockedId: number): Pr
   return rows.length > 0;
 }
 
+/** Lift the block one member set on another. Returns false if they had not set one. */
+export async function removeBlock(db: Db, blockerId: number, blockedId: number): Promise<boolean> {
+  const rows = await db.query('delete from blocks where blocker_id = $1 and blocked_id = $2 returning blocker_id', [
+    blockerId,
+    blockedId,
+  ]);
+  return rows.length > 0;
+}
+
 /** Lift any block between two members, whichever of them set it. Returns how many were lifted. */
 export async function removeBlocks(db: Db, a: number, b: number): Promise<number> {
   const rows = await db.query(

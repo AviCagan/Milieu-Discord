@@ -56,7 +56,7 @@ const scale = (low: string, high: string, top = 5): Question['options'] =>
   });
 
 // The UK Office for National Statistics loneliness answers, scored 1 (never) to 5 (often or always).
-const LONELY_OPTIONS: Question['options'] = ['Never', 'Hardly ever', 'Occasionally', 'Some of the time', 'Often or always'].map(
+export const LONELY_OPTIONS: Question['options'] = ['Never', 'Hardly ever', 'Occasionally', 'Some of the time', 'Often or always'].map(
   (label, index) => ({ label, value: index + 1 }),
 );
 

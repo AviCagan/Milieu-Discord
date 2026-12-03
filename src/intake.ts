@@ -1,11 +1,13 @@
 import {
   ActionRowBuilder,
+  AttachmentBuilder,
   ButtonBuilder,
   ButtonStyle,
   CheckboxBuilder,
   LabelBuilder,
   MessageFlags,
   ModalBuilder,
+  RadioGroupBuilder,
   StringSelectMenuBuilder,
   type ButtonInteraction,
   type MessageCreateOptions,
@@ -18,7 +20,6 @@ import {
   counts,
   ensureMember,
   getGuildSettings,
-  memberByDesk,
   memberByUser,
   saveAnswer,
   saveIntakeForm,
@@ -27,11 +28,11 @@ import {
   unavailableNicknames,
   type Member,
 } from './db/store.js';
+import { LONELY_OPTIONS } from './checkins.js';
 import { canTakePart, ensureRooms } from './members.js';
-import { AVATARS, pickOffers } from './nicknames.js';
+import { AVATAR_COUNT, AVATAR_SHEET, COLOURS, PICTURES, avatarName, avatarOf, avatarParts, pickOffers } from './nicknames.js';
 import { settlePods } from './placement.js';
 import { serialQueue } from './queue.js';
-import { fetchRoom } from './rooms.js';
 import { AGE_BANDS, GENDERS, type Gender, type Settings } from './settings.js';
 import { notifyStaff } from './staff.js';
 import { PRIVACY_NOTE } from './wording.js';
@@ -44,16 +45,15 @@ export const INTAKE_FORM = 'intake:form';
 /** A nickname button: the prefix is followed by the nickname itself. */
 export const INTAKE_NICK_PREFIX = 'intake:nick:';
 export const INTAKE_NICK_REFRESH = 'intake:nick-refresh';
-export const INTAKE_AVATAR = 'intake:avatar';
+/** The step where a profile picture and its colour are chosen. */
+export const INTAKE_PICTURE = 'intake:picture';
+export const INTAKE_COLOUR = 'intake:colour';
+export const INTAKE_LOOK_DONE = 'intake:look-done';
 
 /** How many times a person can ask for a different set of nicknames. */
 export const MAX_REFRESHES = 3;
-export const BASELINE_LONELY = 'survey:baseline:lonely';
 
 const GENDER_LABELS: Record<Gender, string> = { man: 'Male', woman: 'Female', other: 'Other' };
-
-// The UK Office for National Statistics loneliness question and its five answers.
-const LONELY_ANSWERS = ['Never', 'Hardly ever', 'Occasionally', 'Some of the time', 'Often or always'] as const;
 
 /** The sign-up message at the top of the shared rules-and-intake channel. */
 export function intakeMessage(): MessageCreateOptions {
@@ -62,7 +62,7 @@ export function intakeMessage(): MessageCreateOptions {
       '**Join a pod.** A pod is a small group that talks only by voice note. ' +
         'Your pod never sees your Discord profile, only the nickname you choose.',
       '',
-      'Press **Get started** to answer four quick questions and pick a nickname. Two private rooms then appear below: ' +
+      'Press **Get started** to answer five quick questions, then pick a picture and a nickname. Two private rooms then appear below: ' +
         'a waiting room that becomes your pod, and a front desk that is just you and the bot.',
       '',
       PRIVACY_NOTE,
@@ -108,6 +108,15 @@ function intakeModal(settings: Settings): ModalBuilder {
             .setMinValues(1)
             .setMaxValues(Math.min(5, settings.interests.length))
             .addOptions(settings.interests.map((interest) => ({ label: interest, value: interest }))),
+        ),
+      new LabelBuilder()
+        .setLabel('How often do you feel lonely?')
+        .setDescription('Private. We ask again later, to see whether pods help.')
+        .setRadioGroupComponent(
+          new RadioGroupBuilder()
+            .setCustomId('lonely')
+            .setRequired(true)
+            .addOptions(LONELY_OPTIONS.map((option) => ({ label: option.label, value: String(option.value) }))),
         ),
       new LabelBuilder()
         .setLabel('I am 18 or older')
@@ -175,9 +184,42 @@ function nicknameChoice(rounds: string[][], note?: string) {
   return { content, components: left > 0 ? [names, refresh] : [names] };
 }
 
-/** Whether this person has answered the form and is now choosing a nickname. */
-const isChoosingNickname = (member: Member | undefined): member is Member =>
-  member !== undefined && !member.signedUp && !member.removed && member.gender !== null && member.nicknameOffers.length > 0;
+/** The step after the form: every picture and colour on one sheet, a list for each, and a button to go on. */
+function lookChoice(avatar: number, withSheet: boolean) {
+  const { picture, colour } = avatarParts(avatar);
+  return {
+    content: [
+      '**Pick your picture.** It appears beside your voice notes, where a profile picture would be.',
+      `Yours is **${avatarName(avatar)}** at the moment. Change the picture or the colour below, then go on to your nickname.`,
+    ].join('\n'),
+    // The sheet is sent once and stays on the message while the lists are used.
+    ...(withSheet ? { files: [new AttachmentBuilder(AVATAR_SHEET, { name: 'pictures.png' })] } : {}),
+    components: [
+      new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+        new StringSelectMenuBuilder()
+          .setCustomId(INTAKE_PICTURE)
+          .setPlaceholder('Picture')
+          .addOptions(PICTURES.map((name, index) => ({ label: `${index + 1}  ${name}`, value: String(index), default: index === picture }))),
+      ),
+      new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+        new StringSelectMenuBuilder()
+          .setCustomId(INTAKE_COLOUR)
+          .setPlaceholder('Colour')
+          .addOptions(COLOURS.map((name, index) => ({ label: name, value: String(index), default: index === colour }))),
+      ),
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder().setCustomId(INTAKE_LOOK_DONE).setLabel('Next: pick a nickname').setStyle(ButtonStyle.Primary),
+      ),
+    ],
+  };
+}
+
+/** Whether this person has answered the form and not yet finished signing up. */
+const isSigningUp = (member: Member | undefined): member is Member =>
+  member !== undefined && !member.signedUp && !member.removed && member.gender !== null;
+
+/** Whether they have also chosen a picture, and are now choosing a nickname. */
+const isChoosingNickname = (member: Member | undefined): member is Member => isSigningUp(member) && member.nicknameOffers.length > 0;
 
 /** "Get started" was pressed in the shared channel. Everything said back is visible only to that person. */
 export async function handleIntakeStart(interaction: ButtonInteraction<'cached'>, db: Db): Promise<void> {
@@ -201,9 +243,10 @@ export async function handleIntakeStart(interaction: ButtonInteraction<'cached'>
     await interaction.editReply(`You are already signed up as **${member.nickname}**. ${current ? roomLinks(current) : ''}`);
     return;
   }
-  // The questions are answered once. Coming back shows the same nicknames, with no refreshes regained.
-  if (isChoosingNickname(member)) {
-    await interaction.reply({ ...nicknameChoice(member.nicknameOffers), flags: MessageFlags.Ephemeral });
+  // The questions are answered once. Coming back picks up at the same step, with no refreshes regained.
+  if (isSigningUp(member)) {
+    const step = member.nicknameOffers.length > 0 ? nicknameChoice(member.nicknameOffers) : lookChoice(member.avatar ?? 0, true);
+    await interaction.reply({ ...step, flags: MessageFlags.Ephemeral });
     return;
   }
   const { settings } = await getGuildSettings(db, interaction.guildId);
@@ -215,7 +258,7 @@ export async function handleIntakeForm(interaction: ModalSubmitInteraction<'cach
     await interaction.reply(STAFF_CANNOT_JOIN);
     return;
   }
-  // Choosing nicknames to offer can take a moment, so the form is acknowledged first.
+  // Saving the answers can take a moment, so the form is acknowledged first.
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const { guild } = interaction;
   const { settings } = await getGuildSettings(db, guild.id);
@@ -230,7 +273,9 @@ export async function handleIntakeForm(interaction: ModalSubmitInteraction<'cach
   const ageBand = Number(fields.getStringSelectValues('age')[0]);
   // The list may have been edited while the form was open, so keep only choices that still exist.
   const interests = fields.getStringSelectValues('interests').filter((choice) => settings.interests.includes(choice));
-  if (!gender || !Number.isInteger(ageBand) || !AGE_BANDS[ageBand] || interests.length === 0) {
+  const lonely = Number(fields.getRadioGroup('lonely', true));
+  const lonelyAnswered = LONELY_OPTIONS.some((option) => option.value === lonely);
+  if (!gender || !Number.isInteger(ageBand) || !AGE_BANDS[ageBand] || interests.length === 0 || !lonelyAnswered) {
     await retry('Something on the form did not come through.');
     return;
   }
@@ -244,9 +289,48 @@ export async function handleIntakeForm(interaction: ModalSubmitInteraction<'cach
     return;
   }
   await saveIntakeForm(db, record.id, { gender, ageBand, interests });
+  // Scored 1 (never) to 5 (often or always), the same as in the weekly check-in and the exit survey.
+  await saveAnswer(db, { memberId: record.id, survey: 'baseline', period: 0, question: 'lonely', value: lonely });
   // Sending the form twice does not hand out a second set of nicknames.
-  const rounds = record.nicknameOffers.length > 0 ? record.nicknameOffers : await offerRound(db, record, discordNamesOf(interaction), []);
-  await interaction.editReply(nicknameChoice(rounds));
+  if (record.nicknameOffers.length > 0) {
+    await interaction.editReply(nicknameChoice(record.nicknameOffers));
+    return;
+  }
+  // Everyone starts with a picture chosen at random, which they can keep or change.
+  const avatar = record.avatar ?? Math.floor(Math.random() * AVATAR_COUNT);
+  if (record.avatar === null) await setAvatar(db, record.id, avatar);
+  await interaction.editReply(lookChoice(avatar, true));
+}
+
+/** A picture or a colour was chosen from the lists: keep it, and show what they now have. */
+export async function handleLookPick(interaction: StringSelectMenuInteraction<'cached'>, db: Db): Promise<void> {
+  const member = await memberByUser(db, interaction.guildId, interaction.user.id);
+  const choice = Number(interaction.values[0]);
+  if (!isSigningUp(member) || !Number.isInteger(choice)) {
+    await interaction.update({ ...START_AGAIN, attachments: [] });
+    return;
+  }
+  const now = avatarParts(member.avatar ?? 0);
+  const avatar =
+    interaction.customId === INTAKE_PICTURE && PICTURES[choice] !== undefined
+      ? avatarOf(choice, now.colour)
+      : interaction.customId === INTAKE_COLOUR && COLOURS[choice] !== undefined
+        ? avatarOf(now.picture, choice)
+        : (member.avatar ?? 0);
+  await setAvatar(db, member.id, avatar);
+  await interaction.update(lookChoice(avatar, false));
+}
+
+/** "Next" was pressed under the picture: on to the nickname, which is the last step. */
+export async function handleLookDone(interaction: ButtonInteraction<'cached'>, db: Db): Promise<void> {
+  const member = await memberByUser(db, interaction.guildId, interaction.user.id);
+  if (!isSigningUp(member)) {
+    await interaction.update({ ...START_AGAIN, attachments: [] });
+    return;
+  }
+  const rounds = member.nicknameOffers.length > 0 ? member.nicknameOffers : await offerRound(db, member, discordNamesOf(interaction), []);
+  // The sheet of pictures has done its job, so it comes off the message.
+  await interaction.update({ ...nicknameChoice(rounds), attachments: [] });
 }
 
 const START_AGAIN = { content: 'Press **Get started** to sign up.', components: [] };
@@ -292,7 +376,7 @@ export async function handleNicknamePick(interaction: ButtonInteraction<'cached'
   await interaction.deferUpdate();
   const saved = await completeIntake(db, record, {
     nickname,
-    avatar: record.id % AVATARS.length,
+    avatar: record.avatar ?? record.id % AVATAR_COUNT,
     gender: record.gender,
     ageBand: record.ageBand,
     interests: record.interests,
@@ -310,31 +394,6 @@ export async function handleNicknamePick(interaction: ButtonInteraction<'cached'
   const member = (await memberByUser(db, guild.id, interaction.user.id)) ?? signedUp;
   await interaction.editReply({ content: `You are in as **${nickname}**. ${roomLinks(member)}`, components: [] });
 
-  // The last two questions wait at the front desk, where they stay until answered.
-  const desk = await fetchRoom(guild, member.deskChannelId);
-  await desk?.send({
-    content: 'Pick the colour your pod sees beside your name.',
-    components: [
-      new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
-        new StringSelectMenuBuilder()
-          .setCustomId(INTAKE_AVATAR)
-          .setPlaceholder('Choose a colour')
-          .addOptions(AVATARS.map((colour, index) => ({ label: colour, value: String(index) }))),
-      ),
-    ],
-  });
-  await desk?.send({
-    content: `One question before your pod opens: **How often do you feel lonely?** ${PRIVACY_NOTE}`,
-    components: [
-      new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
-        new StringSelectMenuBuilder()
-          .setCustomId(BASELINE_LONELY)
-          .setPlaceholder('Choose one')
-          .addOptions(LONELY_ANSWERS.map((answer, index) => ({ label: answer, value: String(index + 1) }))),
-      ),
-    ],
-  });
-
   const totals = await counts(db, guild.id);
   await notifyStaff(guild, db, `Sign-up ${totals.signedUp}: **${nickname}**.`);
   if (totals.signedUp === VARY_SIZE_AT) {
@@ -347,34 +406,4 @@ export async function handleNicknamePick(interaction: ButtonInteraction<'cached'
   // The first pods open when the launch number is reached. After that a free seat is taken
   // straight away and a full waiting room becomes a pod. Every count updates.
   await settlePods(guild, db);
-}
-
-const NOT_YOUR_DESK = { content: 'Only the member this front desk belongs to can do that.', flags: MessageFlags.Ephemeral } as const;
-
-async function deskMember(db: Db, channelId: string | null, userId: string): Promise<Member | undefined> {
-  const member = channelId ? await memberByDesk(db, channelId) : undefined;
-  return member?.userId === userId ? member : undefined;
-}
-
-export async function handleAvatarPick(interaction: StringSelectMenuInteraction<'cached'>, db: Db): Promise<void> {
-  const member = await deskMember(db, interaction.channelId, interaction.user.id);
-  const avatar = Number(interaction.values[0]);
-  if (!member || !AVATARS[avatar]) {
-    await interaction.reply(NOT_YOUR_DESK);
-    return;
-  }
-  await setAvatar(db, member.id, avatar);
-  await interaction.update({ content: `Your colour is ${AVATARS[avatar].toLowerCase()}.`, components: [] });
-}
-
-export async function handleBaselineAnswer(interaction: StringSelectMenuInteraction<'cached'>, db: Db): Promise<void> {
-  const member = await deskMember(db, interaction.channelId, interaction.user.id);
-  const value = Number(interaction.values[0]);
-  if (!member || !Number.isInteger(value) || value < 1 || value > LONELY_ANSWERS.length) {
-    await interaction.reply(NOT_YOUR_DESK);
-    return;
-  }
-  // Scored 1 (never) to 5 (often or always).
-  await saveAnswer(db, { memberId: member.id, survey: 'baseline', period: 0, question: 'lonely', value });
-  await interaction.update({ content: 'Thank you. Your answer is saved.', components: [] });
 }

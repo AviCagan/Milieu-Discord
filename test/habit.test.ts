@@ -15,6 +15,7 @@ import {
 } from '../src/db/store.js';
 import { handleBack, runHabitSweep } from '../src/habit.js';
 import { handleLeave } from '../src/members.js';
+import { avatarOf, avatarUrl } from '../src/nicknames.js';
 import { settlePods } from '../src/placement.js';
 import { latestVoiceNoteBy, sendDuePrompts } from '../src/prompts.js';
 import { handleRoomMessage } from '../src/relay.js';
@@ -297,5 +298,5 @@ test('a prompt recorded in the staff channel arrives in pods as a voice note', a
   });
   await sendDuePrompts(guild, db, now);
   const arrived = (await podRoomOf(stage, 'h')).visible.at(-1);
-  assert.deepEqual(arrived?.via, { username: 'Prompt', avatarURL: 'https://cdn.discordapp.com/embed/avatars/0.png', voiceNote: true });
+  assert.deepEqual(arrived?.via, { username: 'Prompt', avatarURL: avatarUrl(avatarOf(19, 1)), voiceNote: true });
 });

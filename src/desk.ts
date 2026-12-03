@@ -15,7 +15,7 @@ export function deskMenu(): MessageCreateOptions {
       '**How your pod works**',
       '- **Talk.** In your pod room, hold the microphone button to record a voice note. Typed messages are removed.',
       '- **React.** Add an emoji to a voice note. Your pod sees the reaction, but not who left it.',
-      `- **Mute someone.** React to one of their voice notes with ${BLOCK_EMOJI}. The two of you stop hearing each other, and nobody in your pod is told.`,
+      `- **Mute someone.** React to one of their voice notes with ${BLOCK_EMOJI}. The two of you stop hearing each other, and nobody in your pod is told. Take the reaction off to hear each other again.`,
       '- **Report someone.** Press the button below. Only staff see a report.',
     ].join('\n'),
     components: [

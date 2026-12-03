@@ -1,14 +1,15 @@
 import { MessageFlags, type Guild, type Message } from 'discord.js';
 import type { Db } from './db/client.js';
 import { duePrompts, markPromptSent, seatedRooms, setPromptReach, type Prompt } from './db/store.js';
-import { avatarUrl } from './nicknames.js';
+import { avatarOf, avatarUrl } from './nicknames.js';
 import { fetchRoom } from './rooms.js';
 import { notifyStaff } from './staff.js';
 import { noteInfo } from './voice.js';
 import { download, sendVoiceNote, type VoiceAudio } from './webhooks.js';
 
 // A spoken prompt arrives under this name, so it is not mistaken for a pod-mate.
-const PROMPT_IDENTITY = { username: 'Prompt', avatarURL: avatarUrl(0) };
+// The sparkle on grey, kept for prompts.
+const PROMPT_IDENTITY = { username: 'Prompt', avatarURL: avatarUrl(avatarOf(19, 1)) };
 
 /** The newest voice note this person recorded among `recent` messages, if any. */
 export function latestVoiceNoteBy(recent: Iterable<Message>, userId: string): Message | undefined {

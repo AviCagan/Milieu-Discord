@@ -25,7 +25,7 @@ Each member uses two channels, and Discord allows 500 a server, so one server ho
 
 ## What is built
 
-- **Sign-up.** The form asks for gender (male, female or other), age range, interests and an 18+ box. The person is then shown five nicknames to choose from, such as "Amber Fox", and can ask for five others up to three times. Nobody types their own. A nickname belongs to one person: it is never offered once someone has it, and two people choosing at the same time are never shown the same one. A name that could lead back to the person's Discord username or display name is never offered to them. The member's two rooms are then created, and a colour for their avatar and one baseline question wait at their front desk.
+- **Sign-up.** Everything is asked while signing up, in three steps, and nothing is left for the front desk. First a form: gender (male, female or other), age range, interests, how often they feel lonely, and an 18+ box. Then a profile picture: one of 20 pictures on one of 6 colours, shown together on one sheet. Then a nickname: five to choose from, such as "Amber Fox", with five others available up to three times. Nobody types their own. A nickname belongs to one person: it is never offered once someone has it, and two people choosing at the same time are never shown the same one. A name that could lead back to the person's Discord username or display name is never offered to them.
 - **Waiting room.** Until a member is in a pod, their room says that pods will start soon, once there are enough people. It gives no numbers: members are not told how many have signed up or how many are needed. Staff see the counts in the staff channel and with `/pilot status`.
 - **First pods.** When the launch number of people have signed up, everyone waiting is placed into pods and the pods open, without staff doing anything. Half the pods are single-gender and half mixed, chosen at random. Mixed pods are balanced. Half of each kind aim for a narrow age range.
 - **After the first pods.** Someone waiting takes a seat that frees up in a pod they fit, and when a full pod's worth of people are waiting they become a new pod.
@@ -35,7 +35,7 @@ Each member uses two channels, and Discord allows 500 a server, so one server ho
 - **Combining pods.** When pods have lost members and nobody is waiting to fill the seats, pods whose members add up to exactly one full pod are joined into a new pod with a new name. Everyone keeps their room. Pods are not joined if the result would break the balance rule or put two people together who have a block between them.
 - **Check-ins.** Each member gets a five-question check-in at their front desk every week: how active the pod is, whether they are enjoying it, whether they are making meaningful connections, whether they feel comfortable, and how often they felt lonely. Anyone who has not answered a day later is reminded once. Two weeks in, each member is also asked which pod-mates they would most like to stay with; two people who pick each other are kept together where the seats allow if they are ever placed again. Loneliness is also asked at sign-up and in the exit survey, in the same words, so the three can be compared. Staff can post an exit survey.
 - **Reports.** A member presses **Report a member** at their front desk, picks the pod-mate, picks which of that person's recent voice notes it is about (or none), and can add a few words. The report appears in the staff-only `reports` channel with a copy of the voice note and four buttons: **Warn** sends the member a private warning, **Remove from pod** takes them out of their pod for good and offers the seat to someone waiting, **Remove from server** does that and removes them from the Discord server, and **Dismiss** closes it. The reporter is told it was reviewed. The pod is never told who reported or why; if the member is removed, their pod-mates see only that they are no longer in the pod.
-- **Block.** Reacting to a note with 🔇 stops notes passing between the two members. The pod is not told; staff are. The two are never placed in the same pod again.
+- **Mute.** Reacting to a note with 🔇 stops notes passing between the two members, and taking the reaction off lets them pass again. The pod is not told; staff are. While a mute stands, the two are never placed in the same pod again.
 - **Staff tools.** Sign-ups, blocks, moves and new or combined pods are announced in the staff channel, a digest of each pod's activity and check-ins is posted daily, and settings are changed from Discord. `/pilot export` hands staff everything recorded as two spreadsheets.
 - **Privacy line.** Wherever the bot asks a member about themselves, it says: "What you share is private and is only used to improve the experience." The wording is in `src/wording.ts`.
 
@@ -73,6 +73,8 @@ You need Node 22 and a Postgres database. To host it on Railway, follow [Deploy 
 
 7. In the staff channel, run `/pilot setup` and pick that channel. The bot creates `rules-and-intake`, with the sign-up button, `what-is-milieu`, a `reports` channel that only administrators and the bot can see, and the `inactive` role.
 8. Write the rules under the sign-up button, and the description and links in `what-is-milieu`. Members cannot post in either.
+
+Profile pictures are the images in `assets/avatars`. Discord fetches a voice note's picture from a public web address, so they are served from this repository's public address on GitHub, which means that address appears in the link to each picture. To serve them from somewhere else, set `AVATAR_BASE_URL` to the folder's address. `python3 scripts/make-avatars.py` draws them again if the list of pictures or colours changes.
 
 The token and the database connection string are passwords. They live only in `.env`, which git ignores.
 
@@ -170,7 +172,7 @@ The tests use an in-process Postgres, so nothing needs installing. To run them a
 | `src/reset.ts` | Starting the pilot again |
 | `src/members.ts` | A member's two rooms, and tidying up when they leave, are removed or are erased |
 | `src/rooms.ts` | Creating each kind of channel with the right permissions |
-| `src/intake.ts` | The sign-up button, the form and the nickname choice |
+| `src/intake.ts` | The sign-up button, the form, the picture choice and the nickname choice |
 | `src/desk.ts` | The front desk |
 | `src/reports.ts` | Reporting a member, and the buttons staff settle a report with |
 | `src/matching.ts` | Placing people into pods, and choosing who takes a freed seat |
@@ -179,14 +181,14 @@ The tests use an in-process Postgres, so nothing needs installing. To run them a
 | `src/relay.ts` | Relaying voice notes and mirroring reactions |
 | `src/podCard.ts` | The pinned pod card |
 | `src/podNames.ts` | Giving each pod its number |
-| `src/nicknames.ts` | The nicknames offered at sign-up, the checks on a nickname staff type, and avatar colours |
+| `src/nicknames.ts` | The nicknames and profile pictures offered at sign-up, and the checks on a nickname staff type |
 | `src/waiting.ts` | The waiting room's live count and the "I'm back" button |
 | `src/prompts.ts` | Sending prompts |
 | `src/habit.ts` | Nudges, and moving a member who stays quiet to a waiting room |
 | `src/roles.ts` | The inactive role |
 | `src/checkins.ts` | The weekly check-in and its reminder, the stay-with picks and the exit survey |
 | `src/export.ts` | The spreadsheets staff can download |
-| `src/safety.ts` | Blocking by reaction |
+| `src/safety.ts` | Muting by reaction, and un-muting by taking it off |
 | `src/staff.ts` | Staff channel messages and the digest |
 | `src/settings.ts` | Settings staff can change, and their limits |
 | `src/webhooks.ts` | Posting a voice note under a nickname |

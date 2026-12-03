@@ -4,6 +4,7 @@ import { PermissionFlagsBits, type Client, type MessageReaction, type User } fro
 import type { Db } from '../src/db/client.js';
 import { counts, getGuildSettings, memberByUser, openSeat, podRoster } from '../src/db/store.js';
 import { handleJoin, handleLeave, syncRooms } from '../src/members.js';
+import { avatarUrl } from '../src/nicknames.js';
 import { openPods } from '../src/pods.js';
 import { catchUpRooms, handleRoomMessage, mirrorReaction } from '../src/relay.js';
 import { testDb } from './helpers/db.js';
@@ -67,7 +68,7 @@ test('the sign-up form refuses an unticked 18+ box and staff accounts, and a tak
   assert.equal(server.named('waiting-room').length, 1);
 });
 
-test('signing up gives a waiting room above a front desk, with the last questions waiting at the desk', async () => {
+test('signing up gives a waiting room above a front desk, with nothing left to answer there', async () => {
   const room = await podRoomOf(stage, 'u1');
   const desk = await deskOf(stage, 'u1');
   assert.deepEqual([room.name, desk.name], ['waiting-room', 'front-desk']);
@@ -84,8 +85,9 @@ test('signing up gives a waiting room above a front desk, with the last question
   const posts = desk.visible.map((post) => post.content);
   assert.match(posts[0] ?? '', /Front desk/);
   assert.ok(desk.visible[0]?.pinned, 'the desk button is pinned');
-  assert.match(posts[1] ?? '', /colour/);
-  assert.match(posts[2] ?? '', /How often do you feel lonely/);
+  assert.equal(posts.length, 1, 'the picture, colour and loneliness question were all dealt with while signing up');
+  const member = await memberByUser(db, server.id, 'u1');
+  assert.deepEqual(await db.query("select value from answers where member_id = $1 and survey = 'baseline'", [member?.id]), [{ value: 3 }]);
   assert.match(lastPost(stage.staff), /Sign-up 1: \*\*Amber Fox\*\*/);
 });
 
@@ -158,7 +160,7 @@ test('a voice note reaches every pod-mate as a voice note under the pod name, an
     assert.equal(relayed.length, 1);
     assert.deepEqual(relayed[0]?.via, {
       username: 'Amber Fox',
-      avatarURL: `https://cdn.discordapp.com/embed/avatars/${(await memberByUser(db, server.id, 'u1'))?.avatar}.png`,
+      avatarURL: avatarUrl((await memberByUser(db, server.id, 'u1'))?.avatar ?? -1),
       voiceNote: true,
     });
   }
