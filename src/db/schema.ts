@@ -250,6 +250,15 @@ const MIGRATIONS: { name: string; statements: string[] }[] = [
       `alter table members add column nickname_offers jsonb`,
     ],
   },
+  {
+    name: '010_checkin_reminders',
+    statements: [
+      // When a pod's latest check-in was posted, and the last week a reminder went out for,
+      // so that people who have not answered are reminded once, a day later.
+      `alter table pods add column last_checkin_at timestamptz`,
+      `alter table pods add column last_reminder_week integer not null default 0`,
+    ],
+  },
 ];
 
 export async function migrate(db: Db): Promise<string[]> {

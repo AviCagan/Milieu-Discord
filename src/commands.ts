@@ -1,5 +1,6 @@
 import {
   ApplicationCommandOptionType,
+  AttachmentBuilder,
   ChannelType,
   InteractionContextType,
   MessageFlags,
@@ -36,6 +37,7 @@ import {
 import { oneAtATime, settlePods } from './placement.js';
 import { describeOpened, openPods } from './pods.js';
 import { latestVoiceNoteBy, sendDuePrompts } from './prompts.js';
+import { buildExport } from './export.js';
 import { resetPilot } from './reset.js';
 import { prepareServer } from './setup.js';
 import { numberSettingProblem, parseInterests, type NumberSetting, type Settings } from './settings.js';
@@ -94,6 +96,9 @@ export const pilotCommand = (() => {
       ),
   );
   command.addSubcommand((sub) => sub.setName('digest').setDescription('Show the activity digest now'));
+  command.addSubcommand((sub) =>
+    sub.setName('export').setDescription('Download every survey answer, and every member with their activity, as spreadsheets'),
+  );
   command.addSubcommand((sub) =>
     sub
       .setName('prompt')
@@ -523,6 +528,21 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
       // Discord stops accepting edits to a reply after fifteen minutes, so the staff channel gets it too.
       await interaction.editReply(done).catch(() => undefined);
       await notifyStaff(guild, db, done);
+      return;
+    }
+
+    case 'export': {
+      const files = await buildExport(db, guild.id);
+      const today = new Date().toISOString().slice(0, 10);
+      await interaction.editReply({
+        content:
+          'Two spreadsheets. **answers** has a row for each form a member filled in: the sign-up question, each weekly check-in and the exit survey. ' +
+          '**members** has a row for each member, with where they are now and how much they have spoken. Members appear under their nicknames only.',
+        files: [
+          new AttachmentBuilder(Buffer.from(files.answers), { name: `answers-${today}.csv` }),
+          new AttachmentBuilder(Buffer.from(files.members), { name: `members-${today}.csv` }),
+        ],
+      });
       return;
     }
 

@@ -835,8 +835,38 @@ export async function podsDueCheckin(db: Db, guildId: string, now: Date): Promis
     .map(({ podId, week }) => ({ podId, week }));
 }
 
-export async function setCheckinWeek(db: Db, podId: number, week: number): Promise<void> {
-  await db.query('update pods set last_checkin_week = $2 where id = $1', [podId, week]);
+export async function setCheckinWeek(db: Db, podId: number, week: number, now: Date): Promise<void> {
+  await db.query('update pods set last_checkin_week = $2, last_checkin_at = $3 where id = $1', [podId, week, now]);
+}
+
+/** Pods whose latest check-in was posted at least `afterMs` ago and has not had its reminder yet. */
+export async function podsDueReminder(db: Db, guildId: string, now: Date, afterMs: number): Promise<{ podId: number; week: number }[]> {
+  const rows = await db.query<{ id: number; last_checkin_week: number }>(
+    `select id, last_checkin_week from pods
+     where guild_id = $1 and closed_at is null and last_checkin_week > last_reminder_week
+       and last_checkin_at is not null and last_checkin_at <= $2
+     order by id`,
+    [guildId, new Date(now.getTime() - afterMs)],
+  );
+  return rows.map((row) => ({ podId: row.id, week: row.last_checkin_week }));
+}
+
+export async function setReminderWeek(db: Db, podId: number, week: number): Promise<void> {
+  await db.query('update pods set last_reminder_week = $2 where id = $1', [podId, week]);
+}
+
+/** The front desks of the people in a pod who have not answered that week's check-in. */
+export async function desksWithoutCheckin(db: Db, podId: number, week: number): Promise<string[]> {
+  const rows = await db.query<{ desk_channel_id: string }>(
+    `select m.desk_channel_id from seats s join members m on m.id = s.member_id
+     where s.pod_id = $1 and s.left_at is null and m.desk_channel_id is not null
+       and not exists (
+         select 1 from answers a
+         where a.member_id = m.id and a.survey = 'weekly' and a.period = $2 and a.pod_id = $1)
+     order by s.id`,
+    [podId, week],
+  );
+  return rows.map((row) => row.desk_channel_id);
 }
 
 export interface CheckinSummary {
@@ -1257,4 +1287,111 @@ export async function wipeGuild(db: Db, guildId: string): Promise<number> {
     }
     return forgotten.length;
   });
+}
+
+// ---- Export ----
+
+export interface ExportedAnswer {
+  nickname: string | null;
+  podId: number | null;
+  podName: string | null;
+  survey: string;
+  period: number;
+  question: string;
+  value: number;
+  answeredAt: Date;
+}
+
+/** Every survey answer given in this server, for the spreadsheet staff can download. */
+export async function exportAnswers(db: Db, guildId: string): Promise<ExportedAnswer[]> {
+  const rows = await db.query<{
+    nickname: string | null;
+    pod_id: number | null;
+    pod_name: string | null;
+    survey: string;
+    period: number;
+    question: string;
+    value: number;
+    answered_at: Date | string;
+  }>(
+    `select m.nickname, a.pod_id, p.name as pod_name, a.survey, a.period, a.question, a.value, a.answered_at
+     from answers a join members m on m.id = a.member_id left join pods p on p.id = a.pod_id
+     where m.guild_id = $1
+     order by lower(m.nickname), m.id, a.survey, a.period, a.pod_id, a.question`,
+    [guildId],
+  );
+  return rows.map((row) => ({
+    nickname: row.nickname,
+    podId: row.pod_id,
+    podName: row.pod_name,
+    survey: row.survey,
+    period: row.period,
+    question: row.question,
+    value: row.value,
+    answeredAt: new Date(row.answered_at),
+  }));
+}
+
+export interface ExportedMember {
+  nickname: string;
+  gender: Gender | null;
+  ageBand: number | null;
+  interests: string[];
+  signedUpAt: Date;
+  status: 'in a pod' | 'waiting' | 'inactive' | 'removed' | 'left';
+  podId: number | null;
+  podName: string | null;
+  genderRecipe: GenderRecipe | null;
+  ageRecipe: AgeRecipe | null;
+  notes: number;
+  audioSeconds: number;
+  lastNoteAt: Date | null;
+}
+
+/** Everyone who has signed up in this server, with where they are now and how much they have spoken. */
+export async function exportMembers(db: Db, guildId: string): Promise<ExportedMember[]> {
+  const rows = await db.query<{
+    nickname: string;
+    gender: Gender | null;
+    age_band: number | null;
+    interests: string[] | null;
+    signed_up_at: Date | string;
+    left_at: Date | string | null;
+    removed_at: Date | string | null;
+    inactive_since: Date | string | null;
+    pod_id: number | null;
+    pod_name: string | null;
+    gender_recipe: GenderRecipe | null;
+    age_recipe: AgeRecipe | null;
+    notes: number;
+    audio_seconds: number;
+    last_note_at: Date | string | null;
+  }>(
+    `select m.nickname, m.gender, m.age_band, m.interests, m.signed_up_at, m.left_at, m.removed_at, m.inactive_since,
+       p.id as pod_id, p.name as pod_name, p.gender_recipe, p.age_recipe,
+       (select count(*)::int from notes n where n.member_id = m.id) as notes,
+       (select coalesce(sum(n.seconds), 0)::float8 from notes n where n.member_id = m.id) as audio_seconds,
+       (select max(n.sent_at) from notes n where n.member_id = m.id) as last_note_at
+     from members m
+     left join seats s on s.member_id = m.id and s.left_at is null
+     left join pods p on p.id = s.pod_id
+     where m.guild_id = $1 and m.signed_up_at is not null and m.nickname is not null
+     order by m.signed_up_at, m.id`,
+    [guildId],
+  );
+  return rows.map((row) => ({
+    nickname: row.nickname,
+    gender: row.gender,
+    ageBand: row.age_band,
+    interests: row.interests ?? [],
+    signedUpAt: new Date(row.signed_up_at),
+    status: row.removed_at ? 'removed' : row.left_at ? 'left' : row.pod_id !== null ? 'in a pod' : row.inactive_since ? 'inactive' : 'waiting',
+    podId: row.pod_id,
+    podName: row.pod_name,
+    genderRecipe: row.gender_recipe,
+    ageRecipe: row.age_recipe,
+    notes: row.notes,
+    audioSeconds: Number(row.audio_seconds),
+    lastNoteAt: row.last_note_at === null ? null : new Date(row.last_note_at),
+  }));
 }

@@ -1,5 +1,5 @@
 import { MessageFlags, type ButtonInteraction, type Guild } from 'discord.js';
-import { postDueCheckins } from './checkins.js';
+import { postDueCheckins, remindCheckins } from './checkins.js';
 import type { Db } from './db/client.js';
 import {
   clearNudges,
@@ -81,8 +81,9 @@ async function moveToWaitingRoom(guild: Guild, db: Db, seat: SeatActivity, now: 
 
 /**
  * The regular check on every seated member: nudge the quiet ones, move anyone silent for
- * five days to the waiting room, then fill seats, form and combine pods, and post the weekly
- * check-in to pods that have entered a new week.
+ * five days to the waiting room, then fill seats, form and combine pods, post the weekly
+ * check-in to pods that have entered a new week, and remind anyone who has not answered
+ * the last one after a day.
  */
 export async function runHabitSweep(guild: Guild, db: Db, now: Date): Promise<void> {
   for (const seat of await seatActivity(db, guild.id)) {
@@ -97,6 +98,7 @@ export async function runHabitSweep(guild: Guild, db: Db, now: Date): Promise<vo
   }
   await settlePods(guild, db);
   await postDueCheckins(guild, db, now);
+  await remindCheckins(guild, db, now);
 }
 
 /** A member sent a note, so the nudges start again from nothing. */

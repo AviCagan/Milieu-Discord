@@ -33,10 +33,11 @@ Each member uses two channels, and Discord allows 500 a server, so one server ho
 - **Prompts.** Staff send a typed or recorded prompt to every pod or to one, now or after a delay.
 - **Quiet members.** A member is nudged at their front desk after two and three days without a note. After five days they are moved out of the pod into a waiting room and given the `inactive` role, and their seat is offered to someone waiting. Pressing **I'm back** there lifts the role and puts them in line for a seat again.
 - **Combining pods.** When pods have lost members and nobody is waiting to fill the seats, pods whose members add up to exactly one full pod are joined into a new pod with a new name. Everyone keeps their room. Pods are not joined if the result would break the balance rule or put two people together who have a block between them.
-- **Check-ins.** Each member gets a four-question check-in every week. The week-two check-in also asks which pod-mates they would most like to stay with. The answers are summarised for staff, and two people who picked each other are kept together where the seats allow if they are ever placed again, for example after staff close their pod. Staff can post an exit survey.
+- **Check-ins.** Each member gets a five-question check-in at their front desk every week: how active the pod is, whether they are enjoying it, whether they are making meaningful connections, whether they feel comfortable, and how often they felt lonely. Anyone who has not answered a day later is reminded once. Two weeks in, each member is also asked which pod-mates they would most like to stay with; two people who pick each other are kept together where the seats allow if they are ever placed again. Loneliness is also asked at sign-up and in the exit survey, in the same words, so the three can be compared. Staff can post an exit survey.
 - **Reports.** A member presses **Report a member** at their front desk, picks the pod-mate, picks which of that person's recent voice notes it is about (or none), and can add a few words. The report appears in the staff-only `reports` channel with a copy of the voice note and four buttons: **Warn** sends the member a private warning, **Remove from pod** takes them out of their pod for good and offers the seat to someone waiting, **Remove from server** does that and removes them from the Discord server, and **Dismiss** closes it. The reporter is told it was reviewed. The pod is never told who reported or why; if the member is removed, their pod-mates see only that they are no longer in the pod.
 - **Block.** Reacting to a note with 🔇 stops notes passing between the two members. The pod is not told; staff are. The two are never placed in the same pod again.
-- **Staff tools.** Sign-ups, blocks, moves and new or combined pods are announced in the staff channel, a digest of each pod's activity and check-ins is posted daily, and settings are changed from Discord.
+- **Staff tools.** Sign-ups, blocks, moves and new or combined pods are announced in the staff channel, a digest of each pod's activity and check-ins is posted daily, and settings are changed from Discord. `/pilot export` hands staff everything recorded as two spreadsheets.
+- **Privacy line.** Wherever the bot asks a member about themselves, it says: "What you share is private and is only used to improve the experience." The wording is in `src/wording.ts`.
 
 Someone removed from their pod stays in the Discord server but has no pod room, is not placed in another pod and cannot sign up again. Someone removed from the server can come back with an invite link, but gets no rooms and cannot sign up; ban them in Discord to keep them out. `/pilot restore` undoes either.
 
@@ -111,6 +112,7 @@ Only administrators can use these.
 | `/pilot open-pods` | Tries now to place the people waiting. Pods open by themselves, so this is rarely needed |
 | `/pilot prompt` | Sends a prompt to every pod or one. Type it, or record a voice note in the staff channel first and leave the text empty |
 | `/pilot digest` | Shows the activity digest now |
+| `/pilot export` | Downloads two spreadsheets: every form a member filled in, and every member with their pod, status and voice-note totals. Members appear under nicknames only |
 | `/pilot exit-survey` | Posts the end-of-pilot survey at every seated member's front desk |
 | `/pilot close-pod` | Closes a pod. Its members go back to waiting rooms and are placed again automatically, but never as the same group: a new pod needs at least one person from outside the closed one |
 | `/pilot who` | Looks up a nickname: the account behind it, where they are, and reports about them |
@@ -182,7 +184,8 @@ The tests use an in-process Postgres, so nothing needs installing. To run them a
 | `src/prompts.ts` | Sending prompts |
 | `src/habit.ts` | Nudges, and moving a member who stays quiet to a waiting room |
 | `src/roles.ts` | The inactive role |
-| `src/checkins.ts` | The weekly check-in, the stay-with picks and the exit survey |
+| `src/checkins.ts` | The weekly check-in and its reminder, the stay-with picks and the exit survey |
+| `src/export.ts` | The spreadsheets staff can download |
 | `src/safety.ts` | Blocking by reaction |
 | `src/staff.ts` | Staff channel messages and the digest |
 | `src/settings.ts` | Settings staff can change, and their limits |

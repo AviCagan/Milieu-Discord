@@ -4,6 +4,8 @@ import {
   CHECKIN_PREFIX,
   EXIT_FORM,
   EXIT_START,
+  KEEP_PICK,
+  handleKeepPick,
   handleSurveyForm,
   handleSurveyStart,
 } from './checkins.js';
@@ -109,6 +111,8 @@ async function routeInteraction(interaction: Interaction): Promise<void> {
     await handleSurveyForm(interaction, db);
   } else if (interaction.isModalSubmit() && interaction.customId === INTAKE_FORM) {
     await handleIntakeForm(interaction, db);
+  } else if (interaction.isStringSelectMenu() && interaction.customId === KEEP_PICK) {
+    await handleKeepPick(interaction, db);
   } else if (interaction.isStringSelectMenu() && interaction.customId === INTAKE_AVATAR) {
     await handleAvatarPick(interaction, db);
   } else if (interaction.isStringSelectMenu() && interaction.customId === BASELINE_LONELY) {

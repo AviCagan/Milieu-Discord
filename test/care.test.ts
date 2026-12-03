@@ -5,10 +5,13 @@ import {
   CHECKIN_FORM_PREFIX,
   CHECKIN_PREFIX,
   EXIT_FORM,
+  KEEP_PICK,
+  handleKeepPick,
   handleSurveyForm,
   handleSurveyStart,
   postDueCheckins,
   postExitSurvey,
+  remindCheckins,
 } from '../src/checkins.js';
 import type { Db } from '../src/db/client.js';
 import {
@@ -25,6 +28,7 @@ import {
   waitingMembers,
 } from '../src/db/store.js';
 import { DESK_REPORT } from '../src/desk.js';
+import { buildExport } from '../src/export.js';
 import { eraseFromPilot, handleJoin, handleLeave, resetPodRoom, restoreToPilot } from '../src/members.js';
 import { settlePods } from '../src/placement.js';
 import { handleRoomMessage } from '../src/relay.js';
@@ -106,13 +110,29 @@ async function submit(
   return told;
 }
 
-const answer = (userId: string, customId: string, value: string, keep: number[] = []) =>
-  submit(
-    userId,
-    customId,
-    { getRadioGroup: () => value, getStringSelectValues: () => keep.map(String) },
-    handleSurveyForm,
+const answer = (userId: string, customId: string, value: string) =>
+  submit(userId, customId, { getRadioGroup: () => value }, handleSurveyForm);
+
+/** Answer the stay-with list at this person's front desk. Returns what replaced it. */
+async function stayWith(userId: string, picks: number[]): Promise<string> {
+  const desk = await deskOf(stage, userId);
+  let told = '';
+  const say = async (message: { content: string }) => void (told = message.content);
+  await handleKeepPick(
+    {
+      customId: KEEP_PICK,
+      values: picks.map(String),
+      channelId: desk.id,
+      user: { id: userId },
+      guildId: server.id,
+      guild,
+      update: say,
+      reply: say,
+    } as unknown as StringSelectMenuInteraction<'cached'>,
+    db,
   );
+  return told;
+}
 
 /** Pick from a drop-down list at this person's front desk. Returns what replaced it, or the form that opened. */
 async function choose(
@@ -307,7 +327,7 @@ test('a check-in goes to each front desk once the pod enters a new week, and onl
   await postDueCheckins(guild, db, weekOne);
   for (const userId of ['a', 'b', 'c']) {
     const post = (await deskOf(stage, userId)).visible.at(-1);
-    assert.match(post?.content ?? '', /Week 1 check-in\.\*\* Four quick questions about your pod\. Your answers/);
+    assert.match(post?.content ?? '', /Week 1 check-in\.\*\* Five quick questions about your week\. What you share is private and is only used to improve the experience\./);
     assert.deepEqual(post?.buttons, ['Check in']);
   }
   assert.doesNotMatch(allPosts(await deskOf(stage, 'z')), /Week \d+ check-in/, 'nobody in a waiting room is asked');
@@ -316,7 +336,8 @@ test('a check-in goes to each front desk once the pod enters a new week, and onl
   assert.equal((await deskOf(stage, 'a')).visible.length, posts);
 
   const form = await press(stage, 'a', `${CHECKIN_PREFIX}1`, handleSurveyStart);
-  assert.deepEqual([form.told, form.components, form.choices.length], ['Week 1 check-in', 4, 0]);
+  // Five questions is the most a Discord form holds; the fifth is loneliness.
+  assert.deepEqual([form.told, form.components, form.choices.length], ['Week 1 check-in', 5, 0]);
 });
 
 test('check-in answers are saved against the pod and shown to staff as averages', async () => {
@@ -329,30 +350,58 @@ test('check-in answers are saved against the pod and shown to staff as averages'
     podId,
     week: 1,
     answered: 2,
-    averages: { active: 4, comfortable: 4, connections: 4, enjoying: 4 },
+    averages: { active: 4, comfortable: 4, connections: 4, enjoying: 4, lonely: 4 },
   });
-  assert.match(await buildDigest(db, server.id, new Date()), /Week 1 check-in, 2 answered: active 4\.0 · comfortable 4\.0/);
+  assert.match(
+    await buildDigest(db, server.id, new Date()),
+    /Week 1 check-in, 2 answered: active 4\.0 · comfortable 4\.0 · connections 4\.0 · enjoying 4\.0 · lonely 4\.0/,
+  );
   assert.deepEqual(await keepPickSummaries(db, server.id), [], 'the first week does not ask who to stay with');
 });
 
-test('two weeks in, the check-in also asks who a member would most like to stay with', async () => {
-  await postDueCheckins(guild, db, new Date(Date.now() + 14 * DAY + 3_600_000));
-  assert.match(lastPost(await deskOf(stage, 'a')), /Week 2 check-in.*one about who you would like to stay with/);
+test('a day after a check-in, whoever has not answered is reminded once', async () => {
+  // Week one was posted a week and an hour in. Amber Fox and Blue Heron have answered; Coral Finch has not.
+  const posted = Date.now() + 7 * DAY + 3_600_000;
+  const desks = { a: await deskOf(stage, 'a'), c: await deskOf(stage, 'c'), z: await deskOf(stage, 'z') };
+  const before = { a: desks.a.visible.length, c: desks.c.visible.length, z: desks.z.visible.length };
 
+  await remindCheckins(guild, db, new Date(posted + 23 * 3_600_000));
+  assert.equal(desks.c.visible.length, before.c, 'not before a day has passed');
+
+  await remindCheckins(guild, db, new Date(posted + 25 * 3_600_000));
+  const reminder = desks.c.visible.at(-1);
+  assert.match(reminder?.content ?? '', /A reminder\.\*\* Your week 1 check-in is still waiting.*What you share is private/s);
+  assert.deepEqual(reminder?.buttons, ['Check in']);
+  assert.equal(desks.c.visible.length, before.c + 1);
+  assert.equal(desks.a.visible.length, before.a, 'someone who has answered is left alone');
+  assert.equal(desks.z.visible.length, before.z, 'and so is someone who is not in a pod');
+
+  await remindCheckins(guild, db, new Date(posted + 30 * 3_600_000));
+  assert.equal(desks.c.visible.length, before.c + 1, 'there is no second reminder');
+});
+
+test('two weeks in, each member is also asked who they would most like to stay with', async () => {
+  await postDueCheckins(guild, db, new Date(Date.now() + 14 * DAY + 3_600_000));
+  const [checkin, list] = (await deskOf(stage, 'a')).visible.slice(-2);
+  assert.match(checkin?.content ?? '', /Week 2 check-in/);
+  assert.match(list?.content ?? '', /One more this week.*Who in your pod would you most like to stay with\?.*Nobody in your pod sees/s);
+  assert.deepEqual([...(list?.options ?? [])].sort(), ['Blue Heron', 'Coral Finch'], 'pod-mates only, never oneself');
+  assert.doesNotMatch(allPosts(await deskOf(stage, 'z')), /stay with/);
+
+  // The form itself is the same five questions every week.
   const form = await press(stage, 'a', `${CHECKIN_PREFIX}2`, handleSurveyStart);
-  assert.deepEqual([form.told, form.components], ['Week 2 check-in', 5]);
-  assert.deepEqual(form.choices.map((choice) => choice.label).sort(), ['Blue Heron', 'Coral Finch']);
+  assert.deepEqual([form.told, form.components, form.choices.length], ['Week 2 check-in', 5, 0]);
 
   const [amber, blue, coral, zinc] = [await idOf('a'), await idOf('b'), await idOf('c'), await idOf('z')];
-  // Oneself and anyone outside the pod are dropped, whatever the form sends.
-  await answer('a', `${CHECKIN_FORM_PREFIX}2`, '4', [blue, coral, amber, zinc]);
-  await answer('b', `${CHECKIN_FORM_PREFIX}2`, '4', [amber]);
-  await answer('c', `${CHECKIN_FORM_PREFIX}2`, '4');
+  // Oneself and anyone outside the pod are dropped, whatever is sent.
+  assert.match(await stayWith('a', [blue, coral, amber, zinc]), /Your picks are saved/);
+  await stayWith('b', [amber]);
+  for (const userId of ['a', 'b', 'c']) await answer(userId, `${CHECKIN_FORM_PREFIX}2`, '4');
   assert.deepEqual(await keepPickSummaries(db, server.id), [{ podId, picks: 3, mutualPairs: 1 }]);
   assert.match(await buildDigest(db, server.id, new Date()), /Week 2 check-in, 3 answered:.*\nWould stay with: 3 picks, 1 mutual pair\n?/);
 
-  // Sending the form again replaces the earlier picks.
-  await answer('a', `${CHECKIN_FORM_PREFIX}2`, '4', [coral]);
+  // Answering the list again replaces the earlier picks.
+  await stayWith('a', [coral]);
   assert.deepEqual(await keepPickSummaries(db, server.id), [{ podId, picks: 2, mutualPairs: 0 }]);
 });
 
@@ -372,6 +421,32 @@ test('the exit survey reaches every seated member and stores their answers', asy
       ['lonely', 1, podId],
     ],
   );
+});
+
+test('the export gives staff every answer and every member as spreadsheets, under nicknames only', async () => {
+  const files = await buildExport(db, server.id);
+  const answers = files.answers.trimEnd().split('\r\n');
+  assert.equal(answers[0], 'nickname,form,week,pod,pod_name,active,enjoying,connections,comfortable,lonely,closeness,disappointed,in_touch,answered_on');
+  const today = new Date().toISOString().slice(0, 10);
+  const name = answers.find((row) => row.startsWith('Amber Fox,weekly,1,'))?.split(',')[4] ?? '';
+  // Amber Fox answered both weeks: 5 for everything in week one, 4 in week two.
+  assert.ok(answers.includes(`Amber Fox,weekly,1,${podId},${name},5,5,5,5,5,,,,${today}`));
+  assert.ok(answers.includes(`Amber Fox,weekly,2,${podId},${name},4,4,4,4,4,,,,${today}`));
+  // Blue Heron changed their week-one answers, and only the last ones are kept.
+  assert.ok(answers.includes(`Blue Heron,weekly,1,${podId},${name},3,3,3,3,3,,,,${today}`));
+  // The exit survey has its own questions, and no week.
+  assert.ok(answers.includes(`Coral Finch,exit,,${podId},${name},,,,,1,1,1,1,${today}`));
+  assert.equal(answers.length, 1 + 6, 'one row for each form filled in');
+
+  const members = files.members.trimEnd().split('\r\n');
+  assert.equal(
+    members[0],
+    'nickname,gender,age_range,interests,signed_up_on,status,pod,pod_name,pod_kind,pod_ages,voice_notes,audio_seconds,last_note_on',
+  );
+  assert.equal(members.length, 1 + 4);
+  assert.match(members[1] ?? '', new RegExp(`^Amber Fox,male,25-34,Music; Books,${today},in a pod,${podId},${name},male,(narrow|any),0,0,$`));
+  assert.match(members[2] ?? '', new RegExp(`^Blue Heron,male,25-34,Music; Books,${today},in a pod,${podId},${name},male,(narrow|any),2,20,${today}$`));
+  assert.match(members[4] ?? '', new RegExp(`^Zinc Lynx,male,25-34,Music; Books,${today},waiting,,,,,0,0,$`));
 });
 
 test('a block stops notes passing between two members in both directions, and staff can lift it', async () => {

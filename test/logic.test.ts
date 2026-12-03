@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { pilotCommand, renderHelp } from '../src/commands.js';
 import { loadConfig } from '../src/config.js';
 import { connectionOptions } from '../src/db/client.js';
+import { toCsv } from '../src/export.js';
 import type { PodMate } from '../src/db/store.js';
 import { BOT_ROOM_ALLOW, INVITE_PERMISSIONS, MEMBER_ALLOW, MEMBER_DENY } from '../src/permissions.js';
 import type { Member } from '../src/db/store.js';
@@ -325,4 +326,13 @@ test('the nicknames offered leave out any that are taken or that lead back to th
   assert.ok(forAmber.every((name) => !/Amber|Fox/.test(name)));
   // When the names run out, fewer come back.
   assert.equal(pickOffers(ALL_NICKNAMES.slice(3), [], seeded(1)).length, 3);
+});
+
+test('a spreadsheet file quotes what needs quoting and never lets a value be read as a formula', () => {
+  const csv = toCsv(['name', 'note', 'count'], [
+    ['Amber Fox', 'plain', 3],
+    ['Blue, Heron', 'said "hi"', null],
+    ['=SUM(A1)', 'two\nlines', 0],
+  ]);
+  assert.equal(csv, 'name,note,count\r\nAmber Fox,plain,3\r\n"Blue, Heron","said ""hi""",\r\n\'=SUM(A1),"two\nlines",0\r\n');
 });

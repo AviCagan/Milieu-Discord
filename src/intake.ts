@@ -34,6 +34,7 @@ import { serialQueue } from './queue.js';
 import { fetchRoom } from './rooms.js';
 import { AGE_BANDS, GENDERS, type Gender, type Settings } from './settings.js';
 import { notifyStaff } from './staff.js';
+import { PRIVACY_NOTE } from './wording.js';
 
 // The number of sign-ups at which staff are reminded they can start varying pod size.
 const VARY_SIZE_AT = 100;
@@ -63,6 +64,8 @@ export function intakeMessage(): MessageCreateOptions {
       '',
       'Press **Get started** to answer four quick questions and pick a nickname. Two private rooms then appear below: ' +
         'a waiting room that becomes your pod, and a front desk that is just you and the bot.',
+      '',
+      PRIVACY_NOTE,
     ].join('\n'),
     components: [
       new ActionRowBuilder<ButtonBuilder>().addComponents(
@@ -321,7 +324,7 @@ export async function handleNicknamePick(interaction: ButtonInteraction<'cached'
     ],
   });
   await desk?.send({
-    content: 'One question before your pod opens: **How often do you feel lonely?** Your answer is private.',
+    content: `One question before your pod opens: **How often do you feel lonely?** ${PRIVACY_NOTE}`,
     components: [
       new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
         new StringSelectMenuBuilder()

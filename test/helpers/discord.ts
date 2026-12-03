@@ -15,6 +15,17 @@ export interface Posted {
   reactions: string[];
   /** The labels of the buttons under the message. */
   buttons: string[];
+  /** The labels of the choices in a drop-down list under the message. */
+  options: string[];
+}
+
+/** The labels of the choices in the drop-down lists in a message's rows of components. */
+export function optionLabels(components: unknown): string[] {
+  if (!Array.isArray(components)) return [];
+  return components.flatMap((row: { toJSON?: () => unknown }) => {
+    const plain = (row.toJSON ? row.toJSON() : row) as { components?: { type: number; options?: { label: string }[] }[] };
+    return (plain.components ?? []).flatMap((part) => (part.type === 3 ? (part.options ?? []).map((option) => option.label) : []));
+  });
 }
 
 /** The labels of the buttons in a message's rows of components. */
@@ -51,8 +62,8 @@ export class FakeRoom {
     readonly type: ChannelType = ChannelType.GuildText,
   ) {}
 
-  private post(content: string, via?: Posted['via'], buttons: string[] = []): Posted {
-    const posted: Posted = { id: newId(), content, pinned: false, deleted: false, reactions: [], buttons, ...(via ? { via } : {}) };
+  private post(content: string, via?: Posted['via'], buttons: string[] = [], options: string[] = []): Posted {
+    const posted: Posted = { id: newId(), content, pinned: false, deleted: false, reactions: [], buttons, options, ...(via ? { via } : {}) };
     this.posts.push(posted);
     return posted;
   }
@@ -73,14 +84,17 @@ export class FakeRoom {
   send = async (message: string | { content?: string; components?: unknown }) =>
     typeof message === 'string'
       ? this.handle(this.post(message))
-      : this.handle(this.post(message.content ?? '', undefined, buttonLabels(message.components)));
+      : this.handle(this.post(message.content ?? '', undefined, buttonLabels(message.components), optionLabels(message.components)));
 
   messages = {
     edit: async (id: string, message: { content: string; components?: unknown }) => {
       const posted = this.posts.find((candidate) => candidate.id === id && !candidate.deleted);
       if (!posted) throw new Error('Unknown Message');
       posted.content = message.content;
-      if (message.components !== undefined) posted.buttons = buttonLabels(message.components);
+      if (message.components !== undefined) {
+        posted.buttons = buttonLabels(message.components);
+        posted.options = optionLabels(message.components);
+      }
       return this.handle(posted);
     },
     delete: async (id: string) => {
