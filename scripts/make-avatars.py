@@ -56,15 +56,14 @@ def picture(symbol, colour, side=256):
 
 
 def sheet():
+    """Every picture with its name, for the step where one is tapped."""
     cell, columns, pad, label = 150, 5, 24, 40
     rows = -(-len(PICTURES) // columns)
     width = pad * 2 + columns * cell
-    swatch = 76
-    height = pad * 2 + rows * (cell + label) + 60 + swatch + label
+    height = pad * 2 + rows * (cell + label)
     big = Image.new('RGB', (width * SCALE, height * SCALE), '#1E1F22')
     draw = ImageDraw.Draw(big)
     text = ImageFont.truetype(BOLD, 20 * SCALE)
-    small = ImageFont.truetype(FONT, 18 * SCALE)
     for index, (name, symbol) in enumerate(PICTURES):
         x = (pad + (index % columns) * cell + cell / 2) * SCALE
         y = (pad + (index // columns) * (cell + label) + cell / 2) * SCALE
@@ -72,14 +71,23 @@ def sheet():
         draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill='#3A3C43')
         glyph(draw, (x, y), int(radius * 1.15), symbol, 'white', '#3A3C43')
         draw.text((x, y + radius + 18 * SCALE), name, font=text, fill='#DBDEE1', anchor='mm')
-    top = (pad + rows * (cell + label) + 30) * SCALE
-    draw.text((pad * SCALE, top), 'Colours', font=small, fill='#949BA4', anchor='lm')
-    gap = (width - pad * 2) / len(COLOURS)
+    return big.resize((width, height), Image.LANCZOS)
+
+
+def strip(symbol):
+    """One picture in each colour, for the step where the colour is tapped."""
+    cell, pad, label = 130, 20, 40
+    width = pad * 2 + len(COLOURS) * cell
+    height = pad * 2 + cell + label
+    big = Image.new('RGB', (width * SCALE, height * SCALE), '#1E1F22')
+    draw = ImageDraw.Draw(big)
+    text = ImageFont.truetype(BOLD, 20 * SCALE)
     for index, (name, colour) in enumerate(COLOURS):
-        x = (pad + index * gap + gap / 2) * SCALE
-        y = top + (30 + swatch / 2) * SCALE
-        radius = swatch / 2 * SCALE
+        x = (pad + index * cell + cell / 2) * SCALE
+        y = (pad + cell / 2) * SCALE
+        radius = (cell / 2 - 10) * SCALE
         draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=colour)
+        glyph(draw, (x, y), int(radius * 1.15), symbol, 'white', colour)
         draw.text((x, y + radius + 18 * SCALE), name, font=text, fill='#DBDEE1', anchor='mm')
     return big.resize((width, height), Image.LANCZOS)
 
@@ -88,5 +96,6 @@ OUT.mkdir(parents=True, exist_ok=True)
 for name, symbol in PICTURES:
     for colour_name, colour in COLOURS:
         picture(symbol, colour).save(OUT / f'{name.lower()}-{colour_name.lower()}.png', optimize=True)
+    strip(symbol).save(OUT / f'strip-{name.lower()}.png', optimize=True)
 sheet().save(OUT / 'sheet.png', optimize=True)
 print(len(list(OUT.glob('*.png'))), 'files')

@@ -12,7 +12,6 @@ import {
   type ButtonInteraction,
   type MessageCreateOptions,
   type ModalSubmitInteraction,
-  type StringSelectMenuInteraction,
 } from 'discord.js';
 import type { Db } from './db/client.js';
 import {
@@ -30,7 +29,17 @@ import {
 } from './db/store.js';
 import { LONELY_OPTIONS } from './checkins.js';
 import { canTakePart, ensureRooms } from './members.js';
-import { AVATAR_COUNT, AVATAR_SHEET, COLOURS, PICTURES, avatarName, avatarOf, avatarParts, pickOffers } from './nicknames.js';
+import {
+  AVATAR_COUNT,
+  AVATAR_SHEET,
+  COLOURS,
+  PICTURES,
+  PICTURE_EMOJI,
+  avatarOf,
+  avatarParts,
+  avatarStrip,
+  pickOffers,
+} from './nicknames.js';
 import { settlePods } from './placement.js';
 import { serialQueue } from './queue.js';
 import { AGE_BANDS, GENDERS, type Gender, type Settings } from './settings.js';
@@ -45,10 +54,10 @@ export const INTAKE_FORM = 'intake:form';
 /** A nickname button: the prefix is followed by the nickname itself. */
 export const INTAKE_NICK_PREFIX = 'intake:nick:';
 export const INTAKE_NICK_REFRESH = 'intake:nick-refresh';
-/** The step where a profile picture and its colour are chosen. */
-export const INTAKE_PICTURE = 'intake:picture';
-export const INTAKE_COLOUR = 'intake:colour';
-export const INTAKE_LOOK_DONE = 'intake:look-done';
+/** A picture button and a colour button: each prefix is followed by the number of the one chosen. */
+export const INTAKE_PICTURE_PREFIX = 'intake:picture:';
+export const INTAKE_COLOUR_PREFIX = 'intake:colour:';
+export const INTAKE_PICTURE_AGAIN = 'intake:picture-again';
 
 /** How many times a person can ask for a different set of nicknames. */
 export const MAX_REFRESHES = 3;
@@ -184,34 +193,57 @@ function nicknameChoice(rounds: string[][], note?: string) {
   return { content, components: left > 0 ? [names, refresh] : [names] };
 }
 
-/** The step after the form: every picture and colour on one sheet, a list for each, and a button to go on. */
-function lookChoice(avatar: number, withSheet: boolean) {
-  const { picture, colour } = avatarParts(avatar);
+const BUTTONS_PER_ROW = 5;
+
+/** Lay buttons out in rows of five, which is as many as Discord allows in one row. */
+function inRows(buttons: ButtonBuilder[]): ActionRowBuilder<ButtonBuilder>[] {
+  const rows: ActionRowBuilder<ButtonBuilder>[] = [];
+  for (let start = 0; start < buttons.length; start += BUTTONS_PER_ROW) {
+    rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(buttons.slice(start, start + BUTTONS_PER_ROW)));
+  }
+  return rows;
+}
+
+/** The step after the form: every picture on one sheet, and a button for each. */
+function pictureChoice(withEmoji: boolean) {
   return {
-    content: [
-      '**Pick your picture.** It appears beside your voice notes, where a profile picture would be.',
-      `Yours is **${avatarName(avatar)}** at the moment. Change the picture or the colour below, then go on to your nickname.`,
-    ].join('\n'),
-    // The sheet is sent once and stays on the message while the lists are used.
-    ...(withSheet ? { files: [new AttachmentBuilder(AVATAR_SHEET, { name: 'pictures.png' })] } : {}),
-    components: [
-      new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
-        new StringSelectMenuBuilder()
-          .setCustomId(INTAKE_PICTURE)
-          .setPlaceholder('Picture')
-          .addOptions(PICTURES.map((name, index) => ({ label: name, value: String(index), default: index === picture }))),
-      ),
-      new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
-        new StringSelectMenuBuilder()
-          .setCustomId(INTAKE_COLOUR)
-          .setPlaceholder('Colour')
-          .addOptions(COLOURS.map((name, index) => ({ label: name, value: String(index), default: index === colour }))),
-      ),
-      new ActionRowBuilder<ButtonBuilder>().addComponents(
-        new ButtonBuilder().setCustomId(INTAKE_LOOK_DONE).setLabel('Next: pick a nickname').setStyle(ButtonStyle.Primary),
-      ),
-    ],
+    content: '**Pick your picture.** It appears beside your voice notes, where a profile picture would be. Tap one.',
+    files: [new AttachmentBuilder(AVATAR_SHEET, { name: 'pictures.png' })],
+    components: inRows(
+      PICTURES.map((name, index) => {
+        const button = new ButtonBuilder().setCustomId(`${INTAKE_PICTURE_PREFIX}${index}`).setLabel(name).setStyle(ButtonStyle.Secondary);
+        const emoji = PICTURE_EMOJI[index];
+        return withEmoji && emoji ? button.setEmoji(emoji) : button;
+      }),
+    ),
   };
+}
+
+/** Then the colour: the chosen picture shown in each one, and a button for each. */
+function colourChoice(picture: number) {
+  return {
+    content: `**Now pick a colour for your ${PICTURES[picture]?.toLowerCase()}.** Tap one.`,
+    files: [new AttachmentBuilder(avatarStrip(picture), { name: 'colours.png' })],
+    components: inRows([
+      ...COLOURS.map((name, index) =>
+        new ButtonBuilder().setCustomId(`${INTAKE_COLOUR_PREFIX}${index}`).setLabel(name).setStyle(ButtonStyle.Secondary),
+      ),
+      new ButtonBuilder().setCustomId(INTAKE_PICTURE_AGAIN).setLabel('Change picture').setStyle(ButtonStyle.Primary),
+    ]),
+  };
+}
+
+/**
+ * Show the pictures. The buttons carry an emoji each; if Discord refuses one, they are shown
+ * again with names only, because signing up must not stop over a decoration.
+ */
+async function showPictures(send: (message: ReturnType<typeof pictureChoice>) => Promise<unknown>): Promise<void> {
+  try {
+    await send(pictureChoice(true));
+  } catch (error) {
+    console.error('Could not show the picture buttons with emoji, so they are shown without:', error);
+    await send(pictureChoice(false));
+  }
 }
 
 /** Whether this person has answered the form and not yet finished signing up. */
@@ -245,8 +277,11 @@ export async function handleIntakeStart(interaction: ButtonInteraction<'cached'>
   }
   // The questions are answered once. Coming back picks up at the same step, with no refreshes regained.
   if (isSigningUp(member)) {
-    const step = member.nicknameOffers.length > 0 ? nicknameChoice(member.nicknameOffers) : lookChoice(member.avatar ?? 0, true);
-    await interaction.reply({ ...step, flags: MessageFlags.Ephemeral });
+    if (member.nicknameOffers.length > 0) {
+      await interaction.reply({ ...nicknameChoice(member.nicknameOffers), flags: MessageFlags.Ephemeral });
+    } else {
+      await showPictures((message) => interaction.reply({ ...message, flags: MessageFlags.Ephemeral }));
+    }
     return;
   }
   const { settings } = await getGuildSettings(db, interaction.guildId);
@@ -296,40 +331,44 @@ export async function handleIntakeForm(interaction: ModalSubmitInteraction<'cach
     await interaction.editReply(nicknameChoice(record.nicknameOffers));
     return;
   }
-  // Everyone starts with a picture chosen at random, which they can keep or change.
-  const avatar = record.avatar ?? Math.floor(Math.random() * AVATAR_COUNT);
-  if (record.avatar === null) await setAvatar(db, record.id, avatar);
-  await interaction.editReply(lookChoice(avatar, true));
+  // A picture is set at random first, so nobody ends up without one whatever happens next.
+  if (record.avatar === null) await setAvatar(db, record.id, Math.floor(Math.random() * AVATAR_COUNT));
+  await showPictures((message) => interaction.editReply(message));
 }
 
-/** A picture or a colour was chosen from the lists: keep it, and show what they now have. */
-export async function handleLookPick(interaction: StringSelectMenuInteraction<'cached'>, db: Db): Promise<void> {
+/** A picture was tapped: keep it, and ask for its colour. */
+export async function handlePicturePick(interaction: ButtonInteraction<'cached'>, db: Db): Promise<void> {
   const member = await memberByUser(db, interaction.guildId, interaction.user.id);
-  const choice = Number(interaction.values[0]);
-  if (!isSigningUp(member) || !Number.isInteger(choice)) {
+  const picture = Number(interaction.customId.slice(INTAKE_PICTURE_PREFIX.length));
+  if (!isSigningUp(member) || PICTURES[picture] === undefined) {
     await interaction.update({ ...START_AGAIN, attachments: [] });
     return;
   }
-  const now = avatarParts(member.avatar ?? 0);
-  const avatar =
-    interaction.customId === INTAKE_PICTURE && PICTURES[choice] !== undefined
-      ? avatarOf(choice, now.colour)
-      : interaction.customId === INTAKE_COLOUR && COLOURS[choice] !== undefined
-        ? avatarOf(now.picture, choice)
-        : (member.avatar ?? 0);
-  await setAvatar(db, member.id, avatar);
-  await interaction.update(lookChoice(avatar, false));
+  await setAvatar(db, member.id, avatarOf(picture, avatarParts(member.avatar ?? 0).colour));
+  // The sheet of pictures gives way to this one picture in each colour.
+  await interaction.update({ ...colourChoice(picture), attachments: [] });
 }
 
-/** "Next" was pressed under the picture: on to the nickname, which is the last step. */
-export async function handleLookDone(interaction: ButtonInteraction<'cached'>, db: Db): Promise<void> {
+/** "Change picture" was tapped: back to the pictures. */
+export async function handlePictureAgain(interaction: ButtonInteraction<'cached'>, db: Db): Promise<void> {
   const member = await memberByUser(db, interaction.guildId, interaction.user.id);
   if (!isSigningUp(member)) {
     await interaction.update({ ...START_AGAIN, attachments: [] });
     return;
   }
+  await showPictures((message) => interaction.update({ ...message, attachments: [] }));
+}
+
+/** A colour was tapped: the picture is settled, so on to the nickname, which is the last step. */
+export async function handleColourPick(interaction: ButtonInteraction<'cached'>, db: Db): Promise<void> {
+  const member = await memberByUser(db, interaction.guildId, interaction.user.id);
+  const colour = Number(interaction.customId.slice(INTAKE_COLOUR_PREFIX.length));
+  if (!isSigningUp(member) || COLOURS[colour] === undefined) {
+    await interaction.update({ ...START_AGAIN, attachments: [] });
+    return;
+  }
+  await setAvatar(db, member.id, avatarOf(avatarParts(member.avatar ?? 0).picture, colour));
   const rounds = member.nicknameOffers.length > 0 ? member.nicknameOffers : await offerRound(db, member, discordNamesOf(interaction), []);
-  // The sheet of pictures has done its job, so it comes off the message.
   await interaction.update({ ...nicknameChoice(rounds), attachments: [] });
 }
 

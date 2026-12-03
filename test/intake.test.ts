@@ -1,20 +1,20 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import type { ButtonInteraction } from 'discord.js';
 import type { Db } from '../src/db/client.js';
 import { counts, memberByUser, unavailableNicknames } from '../src/db/store.js';
 import {
-  INTAKE_COLOUR,
-  INTAKE_LOOK_DONE,
+  INTAKE_COLOUR_PREFIX,
   INTAKE_NICK_PREFIX,
   INTAKE_NICK_REFRESH,
-  INTAKE_PICTURE,
+  INTAKE_PICTURE_AGAIN,
+  INTAKE_PICTURE_PREFIX,
   INTAKE_START,
+  handleColourPick,
   handleIntakeStart,
-  handleLookDone,
-  handleLookPick,
   handleNicknamePick,
   handleNicknameRefresh,
+  handlePictureAgain,
+  handlePicturePick,
 } from '../src/intake.js';
 import { renameMember } from '../src/members.js';
 import { ALL_NICKNAMES, avatarOf } from '../src/nicknames.js';
@@ -35,11 +35,15 @@ const namesIn = (buttons: string[]) => buttons.filter((label) => !label.startsWi
 const refreshIn = (buttons: string[]) => buttons.find((label) => label.startsWith('Show five others'));
 const refresh = (userId: string) => pressIntake(stage, userId, INTAKE_NICK_REFRESH, handleNicknameRefresh);
 const pick = (userId: string, name: string) => pressIntake(stage, userId, `${INTAKE_NICK_PREFIX}${name}`, handleNicknamePick);
-/** Press "Next" under the picture, which leads to the nicknames. */
-const next = (userId: string) => pressIntake(stage, userId, INTAKE_LOOK_DONE, handleLookDone);
-/** Choose from the picture list or the colour list. */
-const choose = (userId: string, list: string, value: string) =>
-  pressIntake(stage, userId, list, handleLookPick as unknown as (interaction: ButtonInteraction<'cached'>, db: Db) => Promise<void>, undefined, [value]);
+/** Tap a picture, by its place in the list. */
+const picture = (userId: string, index: number) => pressIntake(stage, userId, `${INTAKE_PICTURE_PREFIX}${index}`, handlePicturePick);
+/** Tap a colour, which leads on to the nicknames. */
+const colour = (userId: string, index: number) => pressIntake(stage, userId, `${INTAKE_COLOUR_PREFIX}${index}`, handleColourPick);
+/** Tap a picture and a colour, to get as far as the nicknames. */
+const next = async (userId: string) => {
+  await picture(userId, 0);
+  return colour(userId, 0);
+};
 
 before(async () => {
   db = await testDb();
@@ -51,26 +55,55 @@ after(() => db.close());
 let firstFive: string[] = [];
 const seenByA: string[] = [];
 
-test('after the form a person picks a picture and a colour from the lists', async () => {
+test('after the form a person taps a picture and then a colour, with a button for each', async () => {
   const shown = await submitForm(stage, 'a', { ...form, lonely: 4 });
-  assert.match(shown.told, /Pick your picture.*Yours is \*\*\w+ on \w+\*\* at the moment/s);
-  assert.equal(shown.options.length, 20 + 6, 'twenty pictures and six colours');
-  assert.deepEqual(shown.options.slice(0, 3), ['Sun', 'Moon', 'Star']);
-  assert.deepEqual(shown.buttons, ['Next: pick a nickname']);
+  assert.match(shown.told, /Pick your picture.*Tap one/s);
+  assert.equal(shown.buttons.length, 20, 'a button for each picture');
+  assert.deepEqual(shown.buttons.slice(0, 3), ['Sun', 'Moon', 'Star']);
+  assert.equal(shown.options.length, 0, 'no lists to open');
   // The loneliness answer from the form is already on record.
   const member = await memberByUser(db, server.id, 'a');
   assert.deepEqual(await db.query("select value from answers where member_id = $1 and survey = 'baseline'", [member?.id]), [{ value: 4 }]);
 
-  await choose('a', INTAKE_PICTURE, '12');
-  assert.match((await choose('a', INTAKE_COLOUR, '2')).told, /Yours is \*\*Horse on Green\*\*/);
-  assert.match((await choose('a', INTAKE_PICTURE, '99')).told, /Horse on Green/, 'a choice that does not exist changes nothing');
-  assert.equal((await memberByUser(db, server.id, 'a'))?.avatar, avatarOf(12, 2));
-  // Coming back before going on shows the picture step again.
-  assert.match((await pressIntake(stage, 'a', INTAKE_START, handleIntakeStart)).told, /Pick your picture.*Horse on Green/s);
+  const colours = await picture('a', 12);
+  assert.match(colours.told, /Now pick a colour for your horse/);
+  assert.deepEqual(colours.buttons, ['Blue', 'Grey', 'Green', 'Orange', 'Red', 'Pink', 'Change picture']);
+  // Changing their mind takes them back to the pictures.
+  assert.equal((await pressIntake(stage, 'a', INTAKE_PICTURE_AGAIN, handlePictureAgain)).buttons.length, 20);
+  await picture('a', 12);
+  // A picture or colour that does not exist is not accepted.
+  assert.match((await picture('a', 99)).told, /Press \*\*Get started\*\*/);
+  assert.match((await colour('a', 9)).told, /Press \*\*Get started\*\*/);
+  assert.equal((await memberByUser(db, server.id, 'a'))?.nicknameOffers.length, 0);
+  // Coming back before choosing a colour shows the pictures again.
+  assert.match((await pressIntake(stage, 'a', INTAKE_START, handleIntakeStart)).told, /Pick your picture/);
+});
+
+test('if Discord refuses the emoji on the picture buttons, they are shown again with names only', async () => {
+  const sent: { emoji: boolean; labels: number }[] = [];
+  await handlePictureAgain(
+    {
+      customId: INTAKE_PICTURE_AGAIN,
+      user: { id: 'a' },
+      member: server.member('a'),
+      guildId: server.id,
+      guild,
+      update: async (message: { components: { toJSON: () => { components: { emoji?: unknown; label?: string }[] } }[] }) => {
+        const buttons = message.components.flatMap((row) => row.toJSON().components);
+        const emoji = buttons.some((button) => button.emoji !== undefined);
+        sent.push({ emoji, labels: buttons.filter((button) => button.label).length });
+        if (emoji) throw new Error('Invalid emoji');
+      },
+    } as unknown as Parameters<typeof handlePictureAgain>[0],
+    db,
+  );
+  assert.deepEqual(sent, [{ emoji: true, labels: 20 }, { emoji: false, labels: 20 }]);
 });
 
 test('then five nicknames are offered, and the person is not signed up until they pick one', async () => {
-  const shown = await next('a');
+  await picture('a', 12);
+  const shown = await colour('a', 2);
+  assert.equal((await memberByUser(db, server.id, 'a'))?.avatar, avatarOf(12, 2), 'the horse on green');
   assert.match(shown.told, /Last step: pick your nickname.*nobody else can have the same one.*five others 3 more times/s);
   firstFive = namesIn(shown.buttons);
   assert.equal(firstFive.length, 5);

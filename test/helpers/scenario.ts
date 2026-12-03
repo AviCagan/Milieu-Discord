@@ -9,11 +9,13 @@ import {
   setStaffChannel,
 } from '../../src/db/store.js';
 import {
-  INTAKE_LOOK_DONE,
+  INTAKE_COLOUR_PREFIX,
   INTAKE_NICK_PREFIX,
+  INTAKE_PICTURE_PREFIX,
+  handleColourPick,
   handleIntakeForm,
-  handleLookDone,
   handleNicknamePick,
+  handlePicturePick,
   intakeMessage,
 } from '../../src/intake.js';
 import { createFrontChannels, createStaffChannel } from '../../src/rooms.js';
@@ -144,8 +146,11 @@ export async function pressIntake(
  */
 export async function signUp(stage: Stage, userId: string, form: Form): Promise<string> {
   let shown = await submitForm(stage, userId, form);
-  // The picture they were given at random is kept, and they go straight on to the nickname.
-  if (shown.told.includes('Pick your picture')) shown = await pressIntake(stage, userId, INTAKE_LOOK_DONE, handleLookDone, form.discordName);
+  // They tap the fourth picture and the second colour, which leads on to the nickname.
+  if (shown.told.includes('Pick your picture')) {
+    await pressIntake(stage, userId, `${INTAKE_PICTURE_PREFIX}3`, handlePicturePick, form.discordName);
+    shown = await pressIntake(stage, userId, `${INTAKE_COLOUR_PREFIX}1`, handleColourPick, form.discordName);
+  }
   const member = await memberByUser(stage.db, stage.server.id, userId);
   if (!member || !shown.told.includes('pick your nickname')) return shown.told;
   // The names on offer are random, so the one this test wants is put among them, then picked.

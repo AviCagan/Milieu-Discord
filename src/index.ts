@@ -16,17 +16,18 @@ import { connect } from './db/client.js';
 import { migrate } from './db/schema.js';
 import { counts, getGuildSettings, guildsWithStaffChannel, setLastDigestOn } from './db/store.js';
 import {
-  INTAKE_COLOUR,
+  INTAKE_COLOUR_PREFIX,
   INTAKE_FORM,
-  INTAKE_LOOK_DONE,
   INTAKE_NICK_PREFIX,
   INTAKE_NICK_REFRESH,
-  INTAKE_PICTURE,
+  INTAKE_PICTURE_AGAIN,
+  INTAKE_PICTURE_PREFIX,
   INTAKE_START,
+  handleColourPick,
   handleIntakeForm,
   handleIntakeStart,
-  handleLookDone,
-  handleLookPick,
+  handlePictureAgain,
+  handlePicturePick,
   handleNicknamePick,
   handleNicknameRefresh,
 } from './intake.js';
@@ -114,10 +115,12 @@ async function routeInteraction(interaction: Interaction): Promise<void> {
     await handleIntakeForm(interaction, db);
   } else if (interaction.isStringSelectMenu() && interaction.customId === KEEP_PICK) {
     await handleKeepPick(interaction, db);
-  } else if (interaction.isStringSelectMenu() && (interaction.customId === INTAKE_PICTURE || interaction.customId === INTAKE_COLOUR)) {
-    await handleLookPick(interaction, db);
-  } else if (interaction.isButton() && interaction.customId === INTAKE_LOOK_DONE) {
-    await handleLookDone(interaction, db);
+  } else if (interaction.isButton() && interaction.customId === INTAKE_PICTURE_AGAIN) {
+    await handlePictureAgain(interaction, db);
+  } else if (interaction.isButton() && interaction.customId.startsWith(INTAKE_PICTURE_PREFIX)) {
+    await handlePicturePick(interaction, db);
+  } else if (interaction.isButton() && interaction.customId.startsWith(INTAKE_COLOUR_PREFIX)) {
+    await handleColourPick(interaction, db);
   }
 }
 

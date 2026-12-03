@@ -19,9 +19,11 @@ import {
   AVATAR_SHEET,
   COLOURS,
   PICTURES,
+  PICTURE_EMOJI,
   avatarName,
   avatarOf,
   avatarParts,
+  avatarStrip,
   avatarUrl,
   cleanNickname,
   pickOffers,
@@ -82,9 +84,12 @@ test('a profile picture is one of twenty pictures on one of six colours, and eve
   // A number from before there were pictures, or one out of range, still gives a real picture.
   assert.match(avatarUrl(7), /\/moon-grey\.png$/);
   assert.match(avatarUrl(-1), /\/sparkle-pink\.png$/);
-  // Every picture the bot can name is in the repository, along with the sheet that shows them all.
+  // Every picture the bot can name is in the repository, along with the sheet that shows them all
+  // and, for each picture, the strip that shows it in every colour. Each has an emoji for its button.
   const folder = dirname(AVATAR_SHEET);
   assert.ok(existsSync(AVATAR_SHEET));
+  assert.equal(PICTURE_EMOJI.length, PICTURES.length);
+  for (let picture = 0; picture < PICTURES.length; picture += 1) assert.ok(existsSync(avatarStrip(picture)), PICTURES[picture]);
   for (let avatar = 0; avatar < AVATAR_COUNT; avatar += 1) {
     const file = avatarUrl(avatar).split('/').at(-1) ?? '';
     assert.ok(existsSync(join(folder, file)), file);

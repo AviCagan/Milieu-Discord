@@ -12,6 +12,12 @@ export const PICTURES = [
 ] as const;
 export const COLOURS = ['Blue', 'Grey', 'Green', 'Orange', 'Red', 'Pink'] as const;
 
+/** An emoji for each picture, in the same order, shown on the button that chooses it. */
+export const PICTURE_EMOJI = [
+  '☀️', '🌙', '⭐', '❤️', '☁️', '☂️', '❄️', '🌸', '☘️', '🎵',
+  '⚓', '⚡', '🐴', '🚩', '✈️', '⚙️', '👑', '🏰', '💎', '✨',
+] as const;
+
 /** How many different profile pictures there are. A member's is stored as one number below this. */
 export const AVATAR_COUNT = PICTURES.length * COLOURS.length;
 
@@ -40,8 +46,14 @@ export function avatarUrl(avatar: number): string {
   return `${AVATAR_BASE_URL}/${PICTURES[picture]?.toLowerCase()}-${COLOURS[colour]?.toLowerCase()}.png`;
 }
 
-/** The image that shows every picture and colour, for the sign-up step where one is chosen. */
+/** The image that shows every picture, for the sign-up step where one is chosen. */
 export const AVATAR_SHEET = fileURLToPath(new URL('../assets/avatars/sheet.png', import.meta.url));
+
+/** The image that shows one picture in every colour, for the step where the colour is chosen. */
+export function avatarStrip(picture: number): string {
+  const name = PICTURES[picture] ?? PICTURES[0];
+  return fileURLToPath(new URL(`../assets/avatars/strip-${name.toLowerCase()}.png`, import.meta.url));
+}
 
 const MIN_LENGTH = 3;
 const MAX_LENGTH = 24;
