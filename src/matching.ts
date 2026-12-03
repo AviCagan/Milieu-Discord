@@ -76,6 +76,17 @@ function dealCounts(counts: [number, number, number], pods: number): [number, nu
   return split;
 }
 
+/** Whether two people in this group have a block between them. */
+function hasBlockedPair(members: Candidate[], blocks: Bonds): boolean {
+  if (blocks.size === 0) return false;
+  for (let i = 0; i < members.length; i += 1) {
+    for (let j = i + 1; j < members.length; j += 1) {
+      if (blocks.has(bondKey((members[i] as Candidate).id, (members[j] as Candidate).id))) return true;
+    }
+  }
+  return false;
+}
+
 /** One randomised try at forming `podCount` pods. It returns as many valid pods as it managed. */
 function draftPods(pool: Candidate[], podCount: number, size: number, random: () => number): Draft[] {
   const left: Record<Gender, Candidate[]> = {
@@ -188,8 +199,9 @@ export function podScore(pod: { ageRecipe: AgeRecipe; members: Candidate[] }, bo
 /**
  * Swap same-gender members between pods while any swap raises the total score.
  * A same-gender swap never changes a pod's gender make-up, so the pods stay valid.
+ * A swap that would seat two people with a block between them is never kept.
  */
-function polish(pods: Draft[], bonds: Bonds): number {
+function polish(pods: Draft[], bonds: Bonds, blocks: Bonds): number {
   for (let pass = 0; pass < MAX_POLISH_PASSES; pass += 1) {
     let improved = false;
     for (let a = 0; a < pods.length; a += 1) {
@@ -204,7 +216,8 @@ function polish(pods: Draft[], bonds: Bonds): number {
             const before = podScore(podA, bonds) + podScore(podB, bonds);
             podA.members[i] = y;
             podB.members[j] = x;
-            if (podScore(podA, bonds) + podScore(podB, bonds) > before) {
+            const allowed = !hasBlockedPair(podA.members, blocks) && !hasBlockedPair(podB.members, blocks);
+            if (allowed && podScore(podA, bonds) + podScore(podB, bonds) > before) {
               improved = true;
             } else {
               podA.members[i] = x;
@@ -220,8 +233,18 @@ function polish(pods: Draft[], bonds: Bonds): number {
 }
 
 /** The best of many randomised tries at forming `podCount` pods from this pool. */
-function bestDraft(pool: Candidate[], podCount: number, size: number, random: () => number, bonds: Bonds): Draft[] {
-  const drafts = Array.from({ length: ATTEMPTS }, () => draftPods(pool, podCount, size, random));
+function bestDraft(
+  pool: Candidate[],
+  podCount: number,
+  size: number,
+  random: () => number,
+  bonds: Bonds,
+  blocks: Bonds,
+): Draft[] {
+  // A pod that would seat two people with a block between them is not formed at all.
+  const drafts = Array.from({ length: ATTEMPTS }, () =>
+    draftPods(pool, podCount, size, random).filter((pod) => !hasBlockedPair(pod.members, blocks)),
+  );
   const structure = (pods: Draft[]) => ({
     formed: pods.length,
     // How far from an even split of single and mixed pods.
@@ -243,7 +266,7 @@ function bestDraft(pool: Candidate[], podCount: number, size: number, random: ()
   let best = finalists[0]?.pods ?? [];
   let bestScore = -Infinity;
   for (const finalist of finalists) {
-    const score = polish(finalist.pods, bonds);
+    const score = polish(finalist.pods, bonds, blocks);
     if (score > bestScore) {
       best = finalist.pods;
       bestScore = score;
@@ -261,8 +284,15 @@ function bestDraft(pool: Candidate[], podCount: number, size: number, random: ()
  * - Mixed pods are balanced (see `mixedCountsOk`).
  * - Half the pods of each kind aim for a narrow age range; the rest ignore age.
  * - Pairs in `bonds` are put in the same pod where the rules above allow it.
+ * - Pairs in `blocks` are never put in the same pod.
  */
-export function matchPods(candidates: Candidate[], podSize: number, seed: number, bonds: Bonds = NO_BONDS): MatchResult {
+export function matchPods(
+  candidates: Candidate[],
+  podSize: number,
+  seed: number,
+  bonds: Bonds = NO_BONDS,
+  blocks: Bonds = NO_BONDS,
+): MatchResult {
   const podCount = Math.floor(candidates.length / podSize);
   if (podCount === 0) return { pods: [], waiting: [...candidates] };
 
@@ -271,7 +301,7 @@ export function matchPods(candidates: Candidate[], podSize: number, seed: number
   // Start with the earliest sign-ups. Only if they cannot fill every pod (for example, a lone
   // woman left among men) are later sign-ups brought in to take the place of someone who must wait.
   for (let window = podCount * podSize; window <= candidates.length; window += 1) {
-    const draft = bestDraft(candidates.slice(0, window), podCount, podSize, random, bonds);
+    const draft = bestDraft(candidates.slice(0, window), podCount, podSize, random, bonds, blocks);
     if (draft.length > pods.length) pods = draft;
     if (pods.length === podCount) break;
   }
@@ -281,16 +311,38 @@ export function matchPods(candidates: Candidate[], podSize: number, seed: number
 }
 
 /**
+ * Whether a mixed pod of these members is balanced, or can still be made so with up to
+ * `seats` more people drawn from `pool`.
+ */
+function mixReachable(members: Candidate[], pool: Candidate[], seats: number): boolean {
+  const [men, women, other] = [count(members, 'man'), count(members, 'woman'), count(members, 'other')];
+  const [moreMen, moreWomen, moreOther] = [count(pool, 'man'), count(pool, 'woman'), count(pool, 'other')];
+  for (let m = 0; m <= Math.min(seats, moreMen); m += 1) {
+    for (let w = 0; m + w <= seats && w <= moreWomen; w += 1) {
+      for (let o = 0; m + w + o <= seats && o <= moreOther; o += 1) {
+        if (mixedCountsOk(men + m, women + w, other + o)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
  * Choose who takes a freed seat. The newcomer must fit the pod's kind (the same gender for a
- * single-gender pod, a still-balanced mix for a mixed one), must not be in `excluded`, and is
+ * single-gender pod, a balanced mix for a mixed one), must not be in `excluded`, and is
  * otherwise the best fit by the same score the matcher uses, which favours someone who picked,
  * and was picked by, a member of the pod. `waiting` is in sign-up order, and ties go to the earliest.
+ *
+ * `freeAfter` is how many seats the pod will still have free. A mixed pod may pass through an
+ * unbalanced moment, such as the first of two women joining three men, as long as the people
+ * still waiting can balance it in those seats.
  */
 export function pickReplacement(
   pod: { genderRecipe: GenderRecipe; ageRecipe: AgeRecipe; members: Candidate[] },
   waiting: Candidate[],
   excluded: ReadonlySet<number>,
   bonds: Bonds = NO_BONDS,
+  freeAfter = 0,
 ): Candidate | null {
   let best: Candidate | null = null;
   let bestScore = -Infinity;
@@ -298,7 +350,8 @@ export function pickReplacement(
     if (excluded.has(candidate.id)) continue;
     const members = [...pod.members, candidate];
     if (pod.genderRecipe === 'mixed') {
-      if (!mixedCountsOk(count(members, 'man'), count(members, 'woman'), count(members, 'other'))) continue;
+      const others = waiting.filter((other) => other.id !== candidate.id && !excluded.has(other.id));
+      if (!mixReachable(members, others, freeAfter)) continue;
     } else if (SINGLE_RECIPE[candidate.gender] !== pod.genderRecipe) {
       continue;
     }

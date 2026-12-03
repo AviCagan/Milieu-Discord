@@ -233,6 +233,15 @@ const MIGRATIONS: { name: string; statements: string[] }[] = [
          check (status in ('open', 'warned', 'removed', 'kicked', 'dismissed'))`,
     ],
   },
+  {
+    name: '008_answers_per_pod',
+    statements: [
+      // An answer used to be keyed by member and week alone, so answering "week 1" in a second
+      // pod replaced the answer given in the first. Each pod now keeps its own.
+      `alter table answers drop constraint answers_pkey`,
+      `create unique index answers_one_per_pod on answers (member_id, survey, period, question, (coalesce(pod_id, 0)))`,
+    ],
+  },
 ];
 
 export async function migrate(db: Db): Promise<string[]> {

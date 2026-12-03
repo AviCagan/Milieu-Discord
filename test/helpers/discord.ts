@@ -131,6 +131,15 @@ export class FakeRoom {
 
   fetchWebhooks = async () => ({ find: () => this.hook ?? undefined });
 
+  /** Delete this room's webhook behind the bot's back, as staff tidying up integrations might. */
+  breakWebhook(): void {
+    if (!this.hook) return;
+    this.hook.send = async () => {
+      throw new Error('Unknown Webhook');
+    };
+    this.hook = null;
+  }
+
   createWebhook = async () => {
     this.hook = {
       owner: { id: this.server.botId },
@@ -280,7 +289,8 @@ export class FakeServer {
 
   member(userId: string): GuildMember {
     const person = this.people.get(userId);
-    if (!person) throw new Error(`${userId} is not in the server`);
+    // The error Discord gives for someone who is not in the server.
+    if (!person) throw Object.assign(new Error(`Unknown Member: ${userId}`), { code: 10007 });
     return {
       id: userId,
       guild: this.guild,
@@ -306,7 +316,7 @@ export class FakeServer {
   message(
     userId: string,
     room: FakeRoom,
-    options: { voiceSeconds?: number; at?: Date } = {},
+    options: { voiceSeconds?: number; at?: Date; brokenAudio?: boolean } = {},
   ): Message & { removed: boolean } {
     const voice = options.voiceSeconds !== undefined;
     const createdAt = options.at ?? new Date();
@@ -326,8 +336,13 @@ export class FakeServer {
       attachments: {
         first: () =>
           voice
-            ? // A data: URL, so fetching the audio needs no network.
-              { url: 'data:audio/ogg;base64,T2dnUw==', name: 'voice-message.ogg', duration: options.voiceSeconds, waveform: 'AAAA' }
+            ? // A data: URL, so fetching the audio needs no network. The broken one is refused at once.
+              {
+                url: options.brokenAudio ? 'http://127.0.0.1:9/voice-message.ogg' : 'data:audio/ogg;base64,T2dnUw==',
+                name: 'voice-message.ogg',
+                duration: options.voiceSeconds,
+                waveform: 'AAAA',
+              }
             : undefined,
       },
       delete: async () => void (message.removed = true),

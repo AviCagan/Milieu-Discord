@@ -195,3 +195,30 @@ test('a free seat goes first to someone who picked, and was picked by, a member 
   assert.equal(pickReplacement(pod, waiting, new Set(), new Set([bondKey(11, 2)]))?.id, 11);
   assert.equal(pickReplacement(pod, waiting, new Set([11]), new Set([bondKey(11, 2)]))?.id, 10, 'a block still comes first');
 });
+
+test('two people with a block between them are never put in the same new pod', () => {
+  const blocks = new Set([bondKey(1, 2)]);
+  const apart = (pods: PlannedPod[]) => pods.every((pod) => ![1, 2].every((id) => pod.members.some((member) => member.id === id)));
+  // Six people cannot make a pod if two of them must be kept apart; a seventh lets one form.
+  assert.equal(matchPods(crowd({ woman: 6 }), 6, 1, new Set(), blocks).pods.length, 0);
+  for (const seed of [1, 2, 3, 4, 5, 6]) {
+    const seven = matchPods(crowd({ woman: 7 }), 6, seed, new Set(), blocks);
+    assert.equal(seven.pods.length, 1);
+    assert.ok(apart(seven.pods));
+    const twelve = matchPods(crowd({ woman: 12 }), 6, seed, new Set(), blocks);
+    assert.equal(twelve.pods.length, 2);
+    assert.ok(apart(twelve.pods));
+    assertValid(twelve.pods, 6);
+  }
+});
+
+test('a mixed pod that has lost all its women can take two back, but not one alone', () => {
+  const person = (id: number, gender: 'man' | 'woman'): Candidate => ({ id, gender, ageBand: 2, interests: [] });
+  const pod = { genderRecipe: 'mixed' as const, ageRecipe: 'any' as const, members: [person(1, 'man'), person(2, 'man'), person(3, 'man')] };
+  const twoWomen = [person(10, 'woman'), person(11, 'woman')];
+  // With two more seats to come, the first woman may join because the second can balance the pod.
+  assert.equal(pickReplacement(pod, twoWomen, new Set(), new Set(), 2)?.id, 10);
+  assert.equal(pickReplacement(pod, twoWomen, new Set(), new Set(), 0), null, 'not into the last seat');
+  assert.equal(pickReplacement(pod, [person(10, 'woman')], new Set(), new Set(), 2), null, 'not if nobody can follow her');
+  assert.equal(pickReplacement(pod, [person(10, 'woman'), person(12, 'man')], new Set(), new Set(), 2), null);
+});

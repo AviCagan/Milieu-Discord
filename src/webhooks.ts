@@ -35,16 +35,21 @@ export async function sendVoiceNote(
   identity: { username: string; avatarURL: string },
   audio: VoiceAudio,
 ): Promise<string> {
-  const sent = await (
-    await webhookFor(room)
-  ).send({
-    ...identity,
-    files: [
-      new AttachmentBuilder(audio.data, { name: 'voice-message.ogg' })
-        .setDuration(audio.durationSeconds)
-        .setWaveform(audio.waveform),
-    ],
-    flags: MessageFlags.IsVoiceMessage,
-  });
-  return sent.id;
+  const post = async () =>
+    (await webhookFor(room)).send({
+      ...identity,
+      files: [
+        new AttachmentBuilder(audio.data, { name: 'voice-message.ogg' })
+          .setDuration(audio.durationSeconds)
+          .setWaveform(audio.waveform),
+      ],
+      flags: MessageFlags.IsVoiceMessage,
+    });
+  try {
+    return (await post()).id;
+  } catch {
+    // The remembered webhook may have been deleted in Discord; look it up or make it again, once.
+    forgetWebhook(room.id);
+    return (await post()).id;
+  }
 }

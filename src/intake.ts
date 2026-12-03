@@ -32,7 +32,6 @@ import { settlePods } from './placement.js';
 import { fetchRoom } from './rooms.js';
 import { AGE_BANDS, GENDERS, type Gender, type Settings } from './settings.js';
 import { notifyStaff } from './staff.js';
-import { refreshWaitingRooms } from './waiting.js';
 
 // The number of sign-ups at which staff are reminded they can start varying pod size.
 const VARY_SIZE_AT = 100;
@@ -138,8 +137,11 @@ export async function handleIntakeStart(interaction: ButtonInteraction<'cached'>
   }
   if (member?.signedUp) {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-    // Their rooms are put back first, in case one has gone missing.
-    if (await ensureRooms(interaction.guild, db, member)) await refreshWaitingRooms(interaction.guild, db);
+    // Looking the record up this way clears the mark that they had left the server, in case the
+    // bot missed them coming back. Their rooms are put back, and they are placed like anyone else.
+    await ensureMember(db, interaction.guildId, interaction.user.id);
+    await ensureRooms(interaction.guild, db, member);
+    await settlePods(interaction.guild, db);
     const current = await memberByUser(db, interaction.guildId, interaction.user.id);
     await interaction.editReply(`You are already signed up as **${member.nickname}**. ${current ? roomLinks(current) : ''}`);
     return;

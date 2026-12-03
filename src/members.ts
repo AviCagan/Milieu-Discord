@@ -13,6 +13,7 @@ import {
   podName,
   podRoster,
   setDesk,
+  setInactive,
   setRemoved,
   setRoom,
   signedUpMembers,
@@ -69,10 +70,30 @@ export async function ensureRooms(guild: Guild, db: Db, member: Member, note?: s
   return made;
 }
 
-/** Put back any missing rooms for everyone who has signed up, for example after the bot was offline. */
+const UNKNOWN_MEMBER = 10007;
+
+/** Whether this person has left the server. Only Discord saying so outright counts; any other failure does not. */
+async function hasLeft(guild: Guild, userId: string): Promise<boolean> {
+  return guild.members
+    .fetch(userId)
+    .then(() => false)
+    .catch((error: { code?: unknown }) => error?.code === UNKNOWN_MEMBER);
+}
+
+/**
+ * Catch up after the bot was offline: tidy up after anyone who left the server meanwhile, and
+ * put back any missing rooms for everyone else who has signed up.
+ */
 export async function syncRooms(guild: Guild, db: Db): Promise<number> {
   let restored = 0;
+  // If the member list cannot be fetched, nobody is treated as gone.
+  const present = await guild.members.fetch().catch(() => null);
   for (const member of await signedUpMembers(db, guild.id)) {
+    // Missing from the list and confirmed one by one, since a wrong answer here deletes rooms.
+    if (present && !present.has(member.userId) && (await hasLeft(guild, member.userId))) {
+      await handleLeave(guild, member.userId, db);
+      continue;
+    }
     if (await ensureRooms(guild, db, member)) restored += 1;
   }
   await refreshWaitingRooms(guild, db);
@@ -87,6 +108,8 @@ export async function handleJoin(guildMember: GuildMember, db: Db): Promise<void
   // Looking the record up this way also clears the mark that they had left.
   await ensureMember(db, guildMember.guild.id, guildMember.id);
   await ensureRooms(guildMember.guild, db, member);
+  // Discord drops a person's roles when they leave, so the inactive role is given again.
+  if (member.inactive) await setInactiveRoleFor(guildMember.guild, db, member.userId, true);
   // They may be able to take a free seat, or complete a new pod, straight away.
   await settlePods(guildMember.guild, db);
 }
@@ -234,12 +257,14 @@ export async function eraseFromPilot(guild: Guild, db: Db, member: Member): Prom
  */
 export async function restoreToPilot(guild: Guild, db: Db, member: Member): Promise<boolean> {
   await setRemoved(db, member.id, null);
+  // Someone removed while marked inactive comes back ready to be placed, not needing "I'm back".
+  await setInactive(db, member.id, null);
   const here = await guild.members.fetch(member.userId).catch(() => null);
   if (!here) return false;
   await ensureRooms(
     guild,
     db,
-    { ...member, removed: false },
+    { ...member, removed: false, inactive: false },
     'Staff have put you back in the pilot. You are in the waiting room for a pod.',
   );
   await settlePods(guild, db);

@@ -32,7 +32,7 @@ export function settlePods(guild: Guild, db: Db, seed: number = Date.now()): Pro
     const { opened, waiting, first } = await openPods(guild, db, settings, seed);
     if (opened.length > 0) {
       const heading = first
-        ? `**${settings.podsOpenAt} people have signed up, so the first pods are open.** ${waiting} still waiting.`
+        ? `**The first pods are open.** ${opened.reduce((sum, pod) => sum + pod.memberIds.length, 0)} people placed, ${waiting} still waiting.`
         : 'Opened from the waiting room:';
       await notifyStaff(guild, db, `${heading}\n${describeOpened(opened)}`);
     }

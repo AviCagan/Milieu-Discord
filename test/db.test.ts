@@ -23,6 +23,7 @@ import {
   eraseMember,
   getReport,
   hasLaunched,
+  lastClosedPods,
   memberById,
   memberByNickname,
   memberChannels,
@@ -49,6 +50,7 @@ import {
   setRoom,
   setStaffChannel,
   settleReport,
+  closePod,
   usedPodNames,
   waitingMembers,
   wipeGuild,
@@ -541,4 +543,56 @@ test("starting again forgets one server's members and pods, and keeps its settin
   assert.equal((await memberByUser(db, other, 'a'))?.id, elsewhere.id, 'another server is untouched');
   // The same people can sign up afresh under the same nicknames.
   await signUp(guild, 'a', 'Amber Fox');
+});
+
+test('a check-in answer given in a second pod does not replace the one given in the first', async () => {
+  const guild = newGuild();
+  const a = await signUp(guild, 'a', 'Amber Fox');
+  const [first] = await db.transaction((tx) => createPods(tx, guild, plan(a), ['Warm Lantern']));
+  assert.ok(first);
+  const answer = (podId: number | undefined, value: number) =>
+    saveAnswer(db, { memberId: a.id, survey: 'weekly', period: 1, question: 'active', value, ...(podId ? { podId } : {}) });
+  await answer(first.podId, 2);
+  await answer(first.podId, 3);
+
+  await endSeat(db, a.id, 'pods combined');
+  const [second] = await db.transaction((tx) => createPods(tx, guild, plan(a), ['Quiet Harbour']));
+  assert.ok(second);
+  await answer(second.podId, 5);
+  const rows = await db.query<{ pod_id: number; value: number }>('select pod_id, value from answers where member_id = $1 order by pod_id', [a.id]);
+  assert.deepEqual(rows.map((row) => [row.pod_id, row.value]), [[first.podId, 3], [second.podId, 5]]);
+
+  // An answer that belongs to no pod, like the sign-up question, is still kept once.
+  await saveAnswer(db, { memberId: a.id, survey: 'baseline', period: 0, question: 'lonely', value: 2 });
+  await saveAnswer(db, { memberId: a.id, survey: 'baseline', period: 0, question: 'lonely', value: 4 });
+  assert.deepEqual(await db.query("select value from answers where member_id = $1 and survey = 'baseline'", [a.id]), [{ value: 4 }]);
+});
+
+test('a report card can count only the reports made before it', async () => {
+  const guild = newGuild();
+  const a = await signUp(guild, 'a', 'Amber Fox');
+  const b = await signUp(guild, 'b', 'Blue Heron');
+  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a, b), ['Warm Lantern']));
+  assert.ok(pod);
+  const report = () => addReport(db, { reporterId: a.id, reportedId: b.id, podId: pod.podId, noteId: null, details: '' });
+  const [first, second, third] = [await report(), await report(), await report()];
+  await settleReport(db, first.reportId, 'warned', 'staff', new Date());
+  assert.deepEqual(await reportHistory(db, b.id, first.reportId), { reports: 0, warnings: 0 });
+  assert.deepEqual(await reportHistory(db, b.id, second.reportId), { reports: 1, warnings: 1 });
+  assert.deepEqual(await reportHistory(db, b.id, third.reportId), { reports: 2, warnings: 1 });
+  assert.deepEqual(await reportHistory(db, b.id), { reports: 3, warnings: 1 });
+});
+
+test('the pod staff closed is remembered for its members until they are seated again', async () => {
+  const guild = newGuild();
+  const [a, b, c] = [await signUp(guild, 'a', 'Amber Fox'), await signUp(guild, 'b', 'Blue Heron'), await signUp(guild, 'c', 'Coral Finch')];
+  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a, b, c), ['Warm Lantern']));
+  assert.ok(pod);
+  await endSeat(db, c.id, 'inactive');
+  await closePod(db, guild, pod.podId);
+  assert.deepEqual([...(await lastClosedPods(db, guild))].sort(), [[a.id, pod.podId], [b.id, pod.podId]]);
+
+  const [next] = await db.transaction((tx) => createPods(tx, guild, plan(a), ['Quiet Harbour']));
+  assert.ok(next);
+  assert.deepEqual([...(await lastClosedPods(db, guild))], [[b.id, pod.podId]]);
 });

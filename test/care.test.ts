@@ -265,7 +265,7 @@ test('a report can be made without a note or any words, but only about a current
   assert.equal(await reportCount(), 2);
   secondReport = firstReport + 1;
   const card = await cardOf(secondReport);
-  assert.match(card.content, /reported \*\*Blue Heron\*\*\.\nNo particular message was chosen\.\nBefore this: 1 other report about them, 0 warnings\./);
+  assert.match(card.content, /reported \*\*Blue Heron\*\*\.\nNo particular message was chosen\.\nBefore this: 1 earlier report about them, 0 warnings\./);
   assert.equal(stage.reports.visible.at(-1)?.id, card.id, 'no voice note follows it');
 
   assert.match(await reportForm('a', await idOf('z'), 'none', 'x'), /nobody to report/);
@@ -409,7 +409,8 @@ test('removing a member from their pod frees the seat for someone waiting, and t
   const oldRoom = await podRoomOf(stage, 'b');
   await reportForm('c', blue, 'none', 'Still at it.');
   const reportId = secondReport + 2;
-  assert.match((await cardOf(reportId)).content, /Before this: 3 other reports about them, 1 warning\./);
+  assert.match((await cardOf(reportId)).content, /Before this: 3 earlier reports about them, 1 warning\./);
+  assert.match((await cardOf(firstReport)).content, /This is the first report about them\./, 'later reports do not change an earlier card');
 
   assert.equal(await settle('admin', reportId, 'remove'), '');
   const card = await cardOf(reportId);

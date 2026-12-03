@@ -162,6 +162,11 @@ function describeSettings(settings: Settings): string {
 
 export async function handlePilot(interaction: ChatInputCommandInteraction<'cached'>, db: Db): Promise<void> {
   const { guild } = interaction;
+  // Discord's own limit on who sees the command can be changed per server, so it is checked here too.
+  if (!interaction.memberPermissions.has(PermissionFlagsBits.Administrator)) {
+    await interaction.reply({ content: 'Only administrators can use `/pilot`.', flags: MessageFlags.Ephemeral });
+    return;
+  }
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const { staffChannelId, settings } = await getGuildSettings(db, guild.id);
 

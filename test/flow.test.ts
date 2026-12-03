@@ -115,7 +115,7 @@ test('the first pods open by themselves when the launch number signs up, and eac
   assert.deepEqual(await counts(db, server.id), { signedUp: 6, waiting: 0, seated: 6, pods: 2 });
   assert.match(
     lastPost(stage.staff),
-    /\*\*6 people have signed up, so the first pods are open\.\*\* 0 still waiting\.\nPod \d+ · .+: (male|female), (narrow|any) age, 3 members\nPod \d+ · /,
+    /\*\*The first pods are open\.\*\* 6 people placed, 0 still waiting\.\nPod \d+ · .+: (male|female), (narrow|any) age, 3 members\nPod \d+ · /,
   );
   assert.doesNotMatch(allPosts(stage.staff), /open-pods/, 'staff are not asked to do anything');
 
@@ -186,6 +186,26 @@ test('typed messages and over-long notes are removed and never relayed', async (
   assert.equal(heard(await podRoomOf(stage, 'u1')), relayedBefore);
 });
 
+test('a note whose audio cannot be fetched is not passed on, and the sender is told', async () => {
+  const mine = await podRoomOf(stage, 'u1');
+  const before = { mine: mine.visible.length, theirs: heard(await podRoomOf(stage, 'u2')) };
+  const notes = (await db.query('select id from notes')).length;
+  await handleRoomMessage(server.message('u1', mine, { voiceSeconds: 5, brokenAudio: true }), db);
+  assert.equal(heard(await podRoomOf(stage, 'u2')), before.theirs);
+  assert.equal((await db.query('select id from notes')).length, notes, 'nothing is logged as sent');
+  assert.match(lastPost(mine), /could not be delivered\. Please try again/);
+  assert.equal(mine.visible.length, before.mine + 1);
+});
+
+test('a relay webhook deleted in Discord is made again, so the next note still arrives', async () => {
+  const theirs = await podRoomOf(stage, 'u2');
+  const before = heard(theirs);
+  theirs.breakWebhook();
+  await handleRoomMessage(server.message('u1', await podRoomOf(stage, 'u1'), { voiceSeconds: 5 }), db);
+  assert.equal(heard(theirs), before + 1);
+  assert.equal(heard(await podRoomOf(stage, 'u3')), before + 1);
+});
+
 test('an emoji reaction on one copy of a note appears on the other copies', async () => {
   const copyInU2 = (await podRoomOf(stage, 'u2')).visible.find((post) => post.via);
   const copyInU3 = (await podRoomOf(stage, 'u3')).visible.find((post) => post.via);
@@ -215,8 +235,9 @@ test('when someone leaves the server both their rooms go, and their pod no longe
   assert.doesNotMatch(podCard(await podRoomOf(stage, 'u1'))?.content ?? '', /Coral Finch/);
 
   // A note sent afterwards goes only to the pod-mate who is still there.
+  const before = heard(await podRoomOf(stage, 'u2'));
   await handleRoomMessage(server.message('u1', await podRoomOf(stage, 'u1'), { voiceSeconds: 5 }), db);
-  assert.equal(heard(await podRoomOf(stage, 'u2')), 2);
+  assert.equal(heard(await podRoomOf(stage, 'u2')), before + 1);
 });
 
 test('someone who comes back to the server gets fresh rooms and takes the free seat in their old pod', async () => {

@@ -490,8 +490,8 @@ export async function saveAnswer(
 ): Promise<void> {
   await db.query(
     `insert into answers (member_id, survey, period, question, value, pod_id) values ($1, $2, $3, $4, $5, $6)
-     on conflict (member_id, survey, period, question)
-     do update set value = excluded.value, pod_id = excluded.pod_id, answered_at = now()`,
+     on conflict (member_id, survey, period, question, (coalesce(pod_id, 0)))
+     do update set value = excluded.value, answered_at = now()`,
     [answer.memberId, answer.survey, answer.period, answer.question, answer.value, answer.podId ?? null],
   );
 }
@@ -909,6 +909,29 @@ export async function blockedWith(db: Db, memberId: number): Promise<Set<number>
   return new Set(rows.map((row) => row.other));
 }
 
+/** Every pair in this server with a block between them, whichever of the two set it. */
+export async function blockedPairs(db: Db, guildId: string): Promise<[number, number][]> {
+  const rows = await db.query<{ blocker_id: number; blocked_id: number }>(
+    'select b.blocker_id, b.blocked_id from blocks b join members m on m.id = b.blocker_id where m.guild_id = $1',
+    [guildId],
+  );
+  return rows.map((row) => [row.blocker_id, row.blocked_id]);
+}
+
+/**
+ * For everyone whose latest seat ended because staff closed their pod: which pod that was.
+ * Used so the same group is not simply put back together.
+ */
+export async function lastClosedPods(db: Db, guildId: string): Promise<Map<number, number>> {
+  const rows = await db.query<{ member_id: number; pod_id: number; left_reason: string | null }>(
+    `select distinct on (s.member_id) s.member_id, s.pod_id, s.left_reason
+     from seats s join pods p on p.id = s.pod_id
+     where p.guild_id = $1 order by s.member_id, s.id desc`,
+    [guildId],
+  );
+  return new Map(rows.filter((row) => row.left_reason === 'pod closed').map((row) => [row.member_id, row.pod_id]));
+}
+
 /** Whether any two of these members have a block between them. */
 export async function anyBlockAmong(db: Db, memberIds: number[]): Promise<boolean> {
   if (memberIds.length < 2) return false;
@@ -1036,12 +1059,19 @@ export async function settleReport(
   return rows.length > 0;
 }
 
-/** How many reports there have been about a member, and how many led to a warning. */
-export async function reportHistory(db: Db, memberId: number): Promise<{ reports: number; warnings: number }> {
+/**
+ * How many reports there have been about a member, and how many led to a warning. With
+ * `beforeReportId`, only the reports made before that one are counted.
+ */
+export async function reportHistory(
+  db: Db,
+  memberId: number,
+  beforeReportId: number | null = null,
+): Promise<{ reports: number; warnings: number }> {
   const [row] = await db.query<{ reports: number; warnings: number }>(
     `select count(*)::int as reports, count(*) filter (where status = 'warned')::int as warnings
-     from member_reports where reported_id = $1`,
-    [memberId],
+     from member_reports where reported_id = $1 and ($2::int is null or id < $2::int)`,
+    [memberId, beforeReportId],
   );
   return { reports: row?.reports ?? 0, warnings: row?.warnings ?? 0 };
 }

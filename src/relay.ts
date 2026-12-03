@@ -82,7 +82,16 @@ export async function handleRoomMessage(message: Message, db: Db): Promise<void>
   const targets = roster.filter(
     (mate) => mate.memberId !== member.id && mate.roomChannelId !== null && !blocked.has(mate.memberId),
   );
-  const audio = { data: await download(info.url), durationSeconds: info.durationSeconds, waveform: info.waveform };
+  let data: Buffer;
+  try {
+    data = await download(info.url);
+  } catch (error) {
+    // Without the audio nothing can be passed on, and the sender must not think it was.
+    console.error(`Pod ${seat.podId}: could not fetch a note's audio:`, error);
+    await notice(message, 'That note could not be delivered. Please try again in a moment.');
+    return;
+  }
+  const audio = { data, durationSeconds: info.durationSeconds, waveform: info.waveform };
   const identity = { username: member.nickname, avatarURL: avatarUrl(member.avatar) };
 
   // A failure in one room must not stop the note reaching the others.

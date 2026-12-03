@@ -37,6 +37,10 @@ export async function resetPilot(guild: Guild, db: Db): Promise<ResetResult> {
     ...all.filter((channel) => !categories.has(channel.id) && (recorded.has(channel.id) || (channel.parentId !== null && categories.has(channel.parentId)))),
     ...all.filter((channel) => categories.has(channel.id)),
   ];
+  // The database is cleared first. If the bot stops part-way, nothing is left on record to
+  // bring a deleted room back at the next start, and running the reset again finishes the job.
+  const forgotten = await wipeGuild(db, guild.id);
+
   let deleted = 0;
   for (const channel of doomed) {
     forgetWebhook(channel.id);
@@ -59,7 +63,6 @@ export async function resetPilot(guild: Guild, db: Db): Promise<ResetResult> {
     if (rule.name === OLD_AUTOMOD_RULE) await rule.delete('Pilot reset').catch(() => undefined);
   }
 
-  const forgotten = await wipeGuild(db, guild.id);
   const prepared = await prepareServer(guild, db);
 
   const gone = new Set(doomed.map((channel) => channel.id));

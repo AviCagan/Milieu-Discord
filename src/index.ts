@@ -151,6 +151,9 @@ client.once(Events.ClientReady, (ready) => {
   setInterval(() => guarded('run the minute tick', tick), TICK_MS);
 });
 
+// Without a listener, an error event from the connection would stop the bot.
+client.on(Events.Error, (error) => console.error('Discord connection error:', error));
+
 client.on(Events.GuildCreate, (guild) => guarded('register commands', () => registerCommands(guild)));
 
 client.on(Events.GuildMemberAdd, (member) =>

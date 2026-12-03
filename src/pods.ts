@@ -2,11 +2,13 @@ import type { Guild } from 'discord.js';
 import type { Db } from './db/client.js';
 import {
   anyBlockAmong,
+  blockedPairs,
   blockedWith,
   closePod,
   combinePods,
   createPods,
   hasLaunched,
+  lastClosedPods,
   mutualKeepPairs,
   podName,
   podRoster,
@@ -26,6 +28,7 @@ import {
   type Bonds,
   type Candidate,
   type GenderRecipe,
+  type PlannedPod,
 } from './matching.js';
 import { refreshPodCards } from './podCard.js';
 import { comfyNames, podTitle } from './podNames.js';
@@ -69,9 +72,27 @@ export async function openPods(guild: Guild, db: Db, settings: Settings, seed: n
   if (waiting.length < needed) return { opened: [], waiting: waiting.length, needed, first };
 
   const candidates = waiting.flatMap((member) => toCandidate(member) ?? []);
-  const plan = matchPods(candidates, settings.podSize, seed, await bondsIn(db, guild.id));
-  const names = comfyNames(plan.pods.length, await usedPodNames(db, guild.id), seeded(seed));
-  const opened = await db.transaction((tx) => createPods(tx, guild.id, plan.pods, names));
+  const bonds = await bondsIn(db, guild.id);
+  const blocks = new Set((await blockedPairs(db, guild.id)).map(([a, b]) => bondKey(a, b)));
+  // When staff close a pod, its members are not simply put back together: a new pod needs at
+  // least one person from outside it.
+  const closedFrom = await lastClosedPods(db, guild.id);
+  const sameClosedPod = (pod: PlannedPod) => {
+    const from = closedFrom.get(pod.members[0]?.id ?? 0);
+    return from !== undefined && pod.members.every((member) => closedFrom.get(member.id) === from);
+  };
+  let order = candidates;
+  let plan = matchPods(order, settings.podSize, seed, bonds, blocks);
+  for (let attempt = 0; attempt < settings.podSize; attempt += 1) {
+    const mover = plan.pods.find(sameClosedPod)?.members.at(-1);
+    if (!mover) break;
+    // One of them goes to the back of the line, so someone else can take that seat.
+    order = [...order.filter((candidate) => candidate.id !== mover.id), mover];
+    plan = matchPods(order, settings.podSize, seed, bonds, blocks);
+  }
+  const planned = plan.pods.filter((pod) => !sameClosedPod(pod));
+  const names = comfyNames(planned.length, await usedPodNames(db, guild.id), seeded(seed));
+  const opened = await db.transaction((tx) => createPods(tx, guild.id, planned, names));
 
   for (const pod of opened) {
     await refreshPodCards(guild, db, pod.podId, settings.noteCapSeconds);
@@ -84,7 +105,7 @@ export async function openPods(guild: Guild, db: Db, settings: Settings, seed: n
   }
   // Anyone still waiting sees the new count.
   await refreshWaitingRooms(guild, db);
-  return { opened, waiting: plan.waiting.length, first };
+  return { opened, waiting: candidates.length - planned.reduce((sum, pod) => sum + pod.members.length, 0), first };
 }
 
 /** A short line per new pod for the staff channel. */
@@ -112,7 +133,7 @@ export async function fillOpenSeats(guild: Guild, db: Db, settings: Settings): P
       for (const member of pod.members) {
         for (const other of await blockedWith(db, member.id)) blocked.add(other);
       }
-      const newcomer = pickReplacement(pod, waiting, blocked, bonds);
+      const newcomer = pickReplacement(pod, waiting, blocked, bonds, pod.free - seat - 1);
       if (!newcomer) break;
       await seatMember(db, pod.podId, newcomer.id);
       pod.members.push(newcomer);

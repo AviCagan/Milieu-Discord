@@ -170,9 +170,9 @@ async function reportCard(db: Db, report: Report) {
     memberById(db, report.reporterId),
     memberById(db, report.reportedId),
     podName(db, report.podId),
-    reportHistory(db, report.reportedId),
+    reportHistory(db, report.reportedId, report.reportId),
   ]);
-  const earlier = history.reports - 1;
+  const earlier = history.reports;
   const lines = [
     `**Report #${report.reportId}** · ${STATUS_WORDS[report.status]}${report.handledBy ? ` by <@${report.handledBy}>` : ''}`,
     `Pod ${report.podId} · ${name}`,
@@ -180,7 +180,7 @@ async function reportCard(db: Db, report: Report) {
     ...(report.details ? [`> ${report.details.replace(/\n/g, '\n> ')}`] : []),
     report.noteId ? 'The voice note it is about is posted below.' : 'No particular message was chosen.',
     earlier > 0
-      ? `Before this: ${earlier} other report${earlier === 1 ? '' : 's'} about them, ${history.warnings} warning${history.warnings === 1 ? '' : 's'}.`
+      ? `Before this: ${earlier} earlier report${earlier === 1 ? '' : 's'} about them, ${history.warnings} warning${history.warnings === 1 ? '' : 's'}.`
       : 'This is the first report about them.',
   ];
   return { content: lines.join('\n'), components: actionButtons(report), allowedMentions: { parse: [] } };
