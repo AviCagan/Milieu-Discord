@@ -44,7 +44,7 @@ The `inactive` role is an ordinary Discord role, so it shows on that person's pr
 
 ## Set up
 
-You need Node 20 or newer and a Postgres database.
+You need Node 22 and a Postgres database. To host it on Railway, follow [Deploy on Railway](#deploy-on-railway) in place of steps 4 and 6.
 
 1. In the [Discord Developer Portal](https://discord.com/developers/applications), create an application, open **Bot**, and reset the token to copy it.
 2. On the same page, under **Privileged Gateway Intents**, turn on **Server Members Intent** and **Message Content Intent**.
@@ -76,6 +76,28 @@ You need Node 20 or newer and a Postgres database.
 The token and the database connection string are passwords. They live only in `.env`, which git ignores.
 
 Administrators cannot join a pod. An administrator can see every channel, so they could not be anonymous in one; someone who runs the pilot and wants to take part needs a second, ordinary account.
+
+## Deploy on Railway
+
+The bot needs no web address or port: it is a single always-on process and a database.
+
+1. In Railway, create a project and choose **Deploy from GitHub repo**, then pick this repository. Railway builds it with `npm run build` and starts it with `npm start`. The first deploy fails until the variables below are set.
+2. In the same project, add a **PostgreSQL** database. Leave it private.
+3. Open the bot's service, go to **Variables**, and add:
+
+   | Variable | Value |
+   | --- | --- |
+   | `DISCORD_TOKEN` | The bot token from the Discord Developer Portal |
+   | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}`, where `Postgres` is the name of the database service |
+
+   Leave `DATABASE_CA_FILE` unset: the bot and the database talk over Railway's private network.
+4. Railway holds variable changes until you press **Deploy**. Press it.
+5. Open the deployment's logs. A healthy start shows `Database updated: ...` and then `Ready as <bot name> in 1 server(s).`
+6. Add the bot to the server with this link, putting the application ID from the Developer Portal in place of `APPLICATION_ID`:
+
+   `https://discord.com/oauth2/authorize?client_id=APPLICATION_ID&scope=bot+applications.commands&permissions=4011261889608818`
+
+Every push to `main` deploys the new version. The token and the database address stay in Railway's variables and are never put in the repository.
 
 ## Staff commands
 

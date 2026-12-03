@@ -13,6 +13,9 @@ export interface Db {
 
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
+/** A database on this machine, or on a host's private network, such as `postgres.railway.internal`. */
+const isPrivateHost = (hostname: string) => LOCAL_HOSTS.has(hostname) || hostname.endsWith('.internal');
+
 /**
  * Work out how to connect. With a CA file the connection is encrypted and the server's
  * certificate is checked against it. Without one, the connection string decides.
@@ -24,7 +27,7 @@ export function connectionOptions(databaseUrl: string, caFile: string | null): p
     url.searchParams.delete('sslmode');
     return { connectionString: url.toString(), ssl: { ca: readFileSync(caFile, 'utf8') } };
   }
-  if (!url.searchParams.has('sslmode') && !LOCAL_HOSTS.has(url.hostname)) {
+  if (!url.searchParams.has('sslmode') && !isPrivateHost(url.hostname)) {
     console.warn(
       'Warning: the database connection is not encrypted. Set DATABASE_CA_FILE to the ' +
         "database's CA certificate unless the bot and database share a private network.",

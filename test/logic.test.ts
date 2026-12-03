@@ -162,6 +162,23 @@ test('a CA file turns on a checked, encrypted database connection', () => {
   assert.deepEqual(plain, { connectionString: 'postgres://user:pw@localhost:5432/pods' });
 });
 
+test('an unencrypted database connection is warned about, except on this machine or a private network', () => {
+  const warnings: string[] = [];
+  const original = console.warn;
+  console.warn = (message: string) => void warnings.push(message);
+  try {
+    connectionOptions('postgres://user:pw@localhost:5432/pods', null);
+    connectionOptions('postgres://user:pw@postgres.railway.internal:5432/railway', null);
+    connectionOptions('postgres://user:pw@db.example.com:5432/pods?sslmode=require', null);
+    assert.deepEqual(warnings, []);
+    connectionOptions('postgres://user:pw@db.example.com:5432/pods', null);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0] ?? '', /not encrypted/);
+  } finally {
+    console.warn = original;
+  }
+});
+
 test('pod names are cosy, never repeated, and the same for the same seed', () => {
   const names = comfyNames(40, [], seeded(7));
   assert.equal(new Set(names).size, 40);
