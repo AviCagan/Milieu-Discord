@@ -1,0 +1,95 @@
+/** The things staff can change from Discord with `/pilot set` and `/pilot interests`. */
+export interface Settings {
+  /** People per pod. */
+  podSize: number;
+  /** Sign-ups needed before the first pods open. */
+  podsOpenAt: number;
+  /** Longest voice note the bot passes on, in seconds. */
+  noteCapSeconds: number;
+  /** Hour of the day, UTC, when the daily digest is posted. */
+  digestHourUtc: number;
+  /** The interests offered on the sign-up form. */
+  interests: string[];
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  podSize: 6,
+  podsOpenAt: 30,
+  noteCapSeconds: 60,
+  digestHourUtc: 14,
+  interests: [
+    'Music',
+    'Film and TV',
+    'Books',
+    'Gaming',
+    'Sports',
+    'Fitness',
+    'Food and cooking',
+    'Travel',
+    'Outdoors',
+    'Art and making',
+    'Tech',
+    'Pets',
+  ],
+};
+
+export const AGE_BANDS = ['18-24', '25-34', '35-44', '45-54', '55-64', '65+'] as const;
+
+export const GENDERS = ['man', 'woman', 'other'] as const;
+export type Gender = (typeof GENDERS)[number];
+
+const LIMITS = {
+  podSize: { min: 2, max: 10 },
+  podsOpenAt: { min: 2, max: 500 },
+  noteCapSeconds: { min: 5, max: 1200 },
+  digestHourUtc: { min: 0, max: 23 },
+} as const;
+
+export type NumberSetting = keyof typeof LIMITS;
+// A Discord select menu holds at most 25 options.
+const MAX_INTERESTS = 25;
+const MAX_INTEREST_LENGTH = 50;
+
+/** Returns why a value is not allowed, or null if it is fine. */
+export function numberSettingProblem(key: NumberSetting, value: number): string | null {
+  const { min, max } = LIMITS[key];
+  if (!Number.isInteger(value) || value < min || value > max) {
+    return `${key} must be a whole number from ${min} to ${max}.`;
+  }
+  return null;
+}
+
+/** Turn "Music, Books , books" into a clean list, or explain what is wrong with it. */
+export function parseInterests(text: string): { interests: string[] } | { problem: string } {
+  const seen = new Set<string>();
+  const interests: string[] = [];
+  for (const raw of text.split(',')) {
+    const interest = raw.trim().replace(/\s+/g, ' ');
+    if (!interest || seen.has(interest.toLowerCase())) continue;
+    if (interest.length > MAX_INTEREST_LENGTH) {
+      return { problem: `"${interest.slice(0, 20)}…" is longer than ${MAX_INTEREST_LENGTH} characters.` };
+    }
+    seen.add(interest.toLowerCase());
+    interests.push(interest);
+  }
+  if (interests.length < 2) return { problem: 'Give at least two interests, separated by commas.' };
+  if (interests.length > MAX_INTERESTS) return { problem: `Discord allows at most ${MAX_INTERESTS} choices.` };
+  return { interests };
+}
+
+/** Defaults with the saved changes laid over them. Anything invalid in storage is ignored. */
+export function mergeSettings(overrides: unknown): Settings {
+  const settings: Settings = { ...DEFAULT_SETTINGS, interests: [...DEFAULT_SETTINGS.interests] };
+  if (!overrides || typeof overrides !== 'object') return settings;
+  const saved = overrides as Record<string, unknown>;
+
+  for (const key of Object.keys(LIMITS) as NumberSetting[]) {
+    const value = saved[key];
+    if (typeof value === 'number' && numberSettingProblem(key, value) === null) settings[key] = value;
+  }
+  if (Array.isArray(saved.interests) && saved.interests.every((item) => typeof item === 'string')) {
+    const parsed = parseInterests(saved.interests.join(','));
+    if ('interests' in parsed) settings.interests = parsed.interests;
+  }
+  return settings;
+}

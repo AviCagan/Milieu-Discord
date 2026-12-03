@@ -1,0 +1,263 @@
+import assert from 'node:assert/strict';
+import { after, before, test } from 'node:test';
+import type { Db } from '../src/db/client.js';
+import { migrate } from '../src/db/schema.js';
+import {
+  completeIntake,
+  counts,
+  createPods,
+  endSeat,
+  ensureMember,
+  getGuildSettings,
+  guildsWithStaffChannel,
+  markLeft,
+  memberByRoom,
+  memberByUser,
+  openSeat,
+  otherCopies,
+  podActivity,
+  podRoster,
+  recordNote,
+  saveAnswer,
+  saveSettings,
+  setCardMessage,
+  setLastDigestOn,
+  setRoom,
+  setStaffChannel,
+  waitingMembers,
+  type IntakeAnswers,
+  type Member,
+} from '../src/db/store.js';
+import type { Candidate, PlannedPod } from '../src/matching.js';
+import { DEFAULT_SETTINGS } from '../src/settings.js';
+import { testDb } from './helpers/db.js';
+
+let db: Db;
+before(async () => {
+  db = await testDb();
+});
+after(() => db.close());
+
+// Each test works in its own server, so they cannot disturb one another.
+let nextGuild = 0;
+const newGuild = () => `guild-${(nextGuild += 1)}`;
+
+const answers = (podName: string, extra: Partial<IntakeAnswers> = {}): IntakeAnswers => ({
+  podName,
+  avatar: 2,
+  gender: 'woman',
+  ageBand: 1,
+  interests: ['Music', 'Books'],
+  ...extra,
+});
+
+/** A signed-up member with a room. */
+async function signUp(guildId: string, userId: string, podName: string): Promise<Member> {
+  const member = await ensureMember(db, guildId, userId);
+  await setRoom(db, member.id, `room-${guildId}-${userId}`);
+  assert.equal(await completeIntake(db, member, answers(podName)), true);
+  const saved = await memberByUser(db, guildId, userId);
+  assert.ok(saved);
+  return saved;
+}
+
+const asCandidate = (member: Member): Candidate => ({ id: member.id, gender: 'woman', ageBand: 1, interests: [] });
+const plan = (...members: Member[]): PlannedPod[] => [
+  { genderRecipe: 'women', ageRecipe: 'narrow', members: members.map(asCandidate) },
+];
+
+test('migrations apply once', async () => {
+  assert.deepEqual(await migrate(db), []);
+});
+
+test('settings start at the defaults and keep each saved change', async () => {
+  const guild = newGuild();
+  assert.deepEqual((await getGuildSettings(db, guild)).settings, DEFAULT_SETTINGS);
+
+  await saveSettings(db, guild, { podSize: 4 });
+  await saveSettings(db, guild, { noteCapSeconds: 90, interests: ['Chess', 'Gardening'] });
+  const { settings, staffChannelId } = await getGuildSettings(db, guild);
+  assert.equal(settings.podSize, 4);
+  assert.equal(settings.noteCapSeconds, 90);
+  assert.deepEqual(settings.interests, ['Chess', 'Gardening']);
+  assert.equal(settings.podsOpenAt, DEFAULT_SETTINGS.podsOpenAt);
+  assert.equal(staffChannelId, null);
+});
+
+test('the staff channel and the digest date are remembered per server', async () => {
+  const guild = newGuild();
+  assert.ok(!(await guildsWithStaffChannel(db)).includes(guild));
+  await setStaffChannel(db, guild, 'staff-1');
+  await saveSettings(db, guild, { podSize: 5 });
+  await setLastDigestOn(db, guild, '2026-12-03');
+
+  const saved = await getGuildSettings(db, guild);
+  assert.equal(saved.staffChannelId, 'staff-1');
+  assert.equal(saved.lastDigestOn, '2026-12-03');
+  assert.equal(saved.settings.podSize, 5);
+  assert.ok((await guildsWithStaffChannel(db)).includes(guild));
+});
+
+test('a member is created once and found by their room', async () => {
+  const guild = newGuild();
+  const first = await ensureMember(db, guild, 'u1');
+  const again = await ensureMember(db, guild, 'u1');
+  assert.equal(first.id, again.id);
+  assert.equal(first.signedUp, false);
+
+  await setRoom(db, first.id, `room-${guild}`);
+  assert.equal((await memberByRoom(db, `room-${guild}`))?.userId, 'u1');
+  assert.equal(await memberByRoom(db, 'no-such-room'), undefined);
+});
+
+test('the sign-up form is saved, and a pod name can be used only once per server', async () => {
+  const guild = newGuild();
+  const first = await signUp(guild, 'u1', 'Quiet Maple');
+  assert.equal(first.signedUp, true);
+  assert.equal(first.gender, 'woman');
+  assert.equal(first.ageBand, 1);
+  assert.deepEqual(first.interests, ['Music', 'Books']);
+
+  const second = await ensureMember(db, guild, 'u2');
+  assert.equal(await completeIntake(db, second, answers('quiet maple')), false, 'same name in another case');
+  assert.equal((await memberByUser(db, guild, 'u2'))?.signedUp, false);
+  assert.equal(await completeIntake(db, second, answers('Blue Heron')), true);
+
+  // The same name is free in a different server.
+  await signUp(newGuild(), 'u1', 'Quiet Maple');
+});
+
+test('waiting members are listed in sign-up order and leave the list once seated', async () => {
+  const guild = newGuild();
+  const a = await signUp(guild, 'a', 'Amber Fox');
+  const b = await signUp(guild, 'b', 'Blue Heron');
+  await ensureMember(db, guild, 'not-signed-up');
+  assert.deepEqual((await waitingMembers(db, guild)).map((m) => m.podName), ['Amber Fox', 'Blue Heron']);
+  assert.deepEqual(await counts(db, guild), { signedUp: 2, waiting: 2, seated: 0, pods: 0 });
+
+  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a)));
+  assert.ok(pod);
+  assert.deepEqual((await waitingMembers(db, guild)).map((m) => m.podName), ['Blue Heron']);
+  assert.deepEqual(await counts(db, guild), { signedUp: 2, waiting: 1, seated: 1, pods: 1 });
+  assert.equal((await openSeat(db, a.id))?.podId, pod.podId);
+  assert.equal(await openSeat(db, b.id), undefined);
+});
+
+test('a pod that cannot be saved whole is not saved at all', async () => {
+  const guild = newGuild();
+  const real = await signUp(guild, 'a', 'Amber Fox');
+  const ghost = { ...real, id: 999_999 };
+  await assert.rejects(db.transaction((tx) => createPods(tx, guild, plan(real, ghost))));
+  assert.equal((await counts(db, guild)).pods, 0);
+  assert.equal(await openSeat(db, real.id), undefined);
+});
+
+test('leaving a pod frees the seat, and leaving the server takes the member off every list', async () => {
+  const guild = newGuild();
+  const a = await signUp(guild, 'a', 'Amber Fox');
+  const b = await signUp(guild, 'b', 'Blue Heron');
+  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a, b)));
+  assert.ok(pod);
+
+  assert.equal(await endSeat(db, a.id, 'voted out'), pod.podId);
+  assert.equal(await endSeat(db, a.id, 'voted out'), undefined, 'there is no second seat to end');
+  assert.deepEqual((await podRoster(db, pod.podId)).map((mate) => mate.podName), ['Blue Heron']);
+  assert.deepEqual((await waitingMembers(db, guild)).map((m) => m.podName), ['Amber Fox']);
+
+  await markLeft(db, a.id);
+  assert.deepEqual(await waitingMembers(db, guild), []);
+  assert.equal((await counts(db, guild)).signedUp, 1);
+
+  // Coming back keeps the sign-up and puts them on the waiting list again.
+  const back = await ensureMember(db, guild, 'a');
+  assert.equal(back.id, a.id);
+  assert.equal(back.roomChannelId, null);
+  assert.deepEqual((await waitingMembers(db, guild)).map((m) => m.podName), ['Amber Fox']);
+});
+
+test('a note is logged with all its copies, and shows on the roster', async () => {
+  const guild = newGuild();
+  const a = await signUp(guild, 'a', 'Amber Fox');
+  const b = await signUp(guild, 'b', 'Blue Heron');
+  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a, b)));
+  const seat = await openSeat(db, a.id);
+  assert.ok(pod && seat);
+
+  const sentAt = new Date('2026-12-03T10:00:00Z');
+  await recordNote(
+    db,
+    { podId: pod.podId, seatId: seat.seatId, memberId: a.id, seconds: 42.5, failed: 0, sentAt },
+    [
+      { channelId: 'room-a', messageId: `${guild}-original` },
+      { channelId: 'room-b', messageId: `${guild}-copy` },
+    ],
+  );
+
+  assert.deepEqual(await otherCopies(db, `${guild}-copy`), [{ channelId: 'room-a', messageId: `${guild}-original` }]);
+  assert.deepEqual(await otherCopies(db, `${guild}-original`), [{ channelId: 'room-b', messageId: `${guild}-copy` }]);
+  assert.deepEqual(await otherCopies(db, 'not-a-note'), []);
+
+  await setCardMessage(db, seat.seatId, 'card-1');
+  const roster = await podRoster(db, pod.podId);
+  assert.deepEqual(
+    roster.map((mate) => [mate.podName, mate.avatar, mate.cardMessageId, mate.lastNoteAt?.toISOString() ?? null]),
+    [
+      ['Amber Fox', 2, 'card-1', '2026-12-03T10:00:00.000Z'],
+      ['Blue Heron', 2, null, null],
+    ],
+  );
+});
+
+test('pod activity counts notes, audio and active members in each window', async () => {
+  const guild = newGuild();
+  const a = await signUp(guild, 'a', 'Amber Fox');
+  const b = await signUp(guild, 'b', 'Blue Heron');
+  const c = await signUp(guild, 'c', 'Coral Finch');
+  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a, b, c)));
+  assert.ok(pod);
+
+  const now = new Date('2026-12-10T12:00:00Z');
+  const hoursAgo = (hours: number) => new Date(now.getTime() - hours * 3_600_000);
+  let message = 0;
+  const note = async (member: Member, hours: number, seconds: number) => {
+    const seat = await openSeat(db, member.id);
+    assert.ok(seat);
+    await recordNote(
+      db,
+      { podId: pod.podId, seatId: seat.seatId, memberId: member.id, seconds, failed: 0, sentAt: hoursAgo(hours) },
+      [{ channelId: 'room', messageId: `${guild}-m${(message += 1)}` }],
+    );
+  };
+  await note(a, 2, 30);
+  await note(a, 5, 20);
+  await note(b, 50, 10); // two days ago
+  await note(c, 200, 10); // more than a week ago
+
+  const [activity] = await podActivity(db, guild, now);
+  assert.ok(activity);
+  assert.equal(activity.seated, 3);
+  assert.equal(activity.notesLastDay, 2);
+  assert.equal(activity.secondsLastDay, 50);
+  assert.equal(activity.activeLastDay, 1);
+  assert.equal(activity.activeLast3Days, 2);
+  assert.equal(activity.activeLast7Days, 2);
+  assert.equal(activity.lastNoteAt?.toISOString(), hoursAgo(2).toISOString());
+  assert.equal(activity.genderRecipe, 'women');
+  assert.equal(activity.ageRecipe, 'narrow');
+
+  // Someone who has left the pod no longer counts as one of its active members.
+  await endSeat(db, a.id, 'voted out');
+  const [afterLeaving] = await podActivity(db, guild, now);
+  assert.equal(afterLeaving?.activeLastDay, 0);
+  assert.equal(afterLeaving?.seated, 2);
+});
+
+test('a survey answer can be changed, and the latest one is kept', async () => {
+  const guild = newGuild();
+  const member = await signUp(guild, 'a', 'Amber Fox');
+  const answer = { memberId: member.id, survey: 'baseline', period: 0, question: 'lonely' };
+  await saveAnswer(db, { ...answer, value: 2 });
+  await saveAnswer(db, { ...answer, value: 4 });
+  const rows = await db.query<{ value: number }>('select value from answers where member_id = $1', [member.id]);
+  assert.deepEqual(rows.map((row) => row.value), [4]);
+});

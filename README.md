@@ -2,31 +2,28 @@
 
 Voice-note pods on Discord: small private groups that talk only by voice note, each member under a pod name instead of their Discord profile.
 
-This repo is at the **phone-test prototype** stage. It is a small working slice of the relay, built to answer a few questions on real phones before the full bot is written.
-
 ## How it works
 
-Each member gets a private room that only they and the bot can see. When a member records a voice note in their room, the bot copies it into every pod-mate's room under the sender's pod name. Pod-mates never share a channel, so there is no profile to tap.
+Every member gets a private room that only they and the bot can see. They sign up there, and once pods open, their room becomes their pod: a voice note they record is copied into each pod-mate's room as a voice note under their pod name. Pod-mates never share a channel, so there is no profile to tap.
 
-## What the prototype does
+## What is built
 
-- `/pilot-test setup` creates one private room per tester, with a pinned pod card.
-- Voice notes are relayed between the rooms in one of four ways (see the test below).
-- Typed messages in a pod room are removed, and notes over the limit (10 minutes by default) are not passed on.
-- Standard emoji reactions are mirrored between the copies of a note.
-- `/pilot-test automod` turns Discord's own text block on or off.
+- **Sign-up.** A new member's room opens with a form: gender, age range, interests, a pod name and an 18+ box. A colour for their avatar and one baseline question follow.
+- **Matching.** `/pilot open-pods` places the people waiting into pods. Half the pods are single-gender and half mixed, chosen at random. Mixed pods are balanced. Half of each kind aim for a narrow age range.
+- **Pods.** Voice notes are relayed between pod-mates. Typed messages and notes over the limit are removed. Emoji reactions are mirrored. A pinned pod card shows who is in the pod and when each last spoke.
+- **Staff tools.** Sign-ups are announced in the staff channel, a digest of each pod's activity is posted daily, and settings are changed from Discord.
 
-Not in the prototype yet: intake, matching, the activity log and digest, prompts, nudges, the replace vote and check-ins.
+Not built yet: prompts, nudges for quiet members, the inactive status and replace vote, the waiting list filling freed seats, weekly check-ins, Report and block, and the day-14 reshuffle.
 
 ## Set up
 
-You need Node 20 or newer.
+You need Node 20 or newer and a Postgres database.
 
 1. In the [Discord Developer Portal](https://discord.com/developers/applications), create an application, open **Bot**, and reset the token to copy it.
-2. On the same page, under **Privileged Gateway Intents**, turn on **Message Content Intent**.
-3. Create a private test server. Delete or hide its default channels so an ordinary member sees no channel at all, and set **Server Settings > Overview > System Messages Channel** to none.
-4. Copy `.env.example` to `.env` and fill in `DISCORD_TOKEN` and `DISCORD_CLIENT_ID` (the application ID).
-5. Install and add the bot to the test server:
+2. On the same page, under **Privileged Gateway Intents**, turn on **Server Members Intent** and **Message Content Intent**.
+3. In the Discord server, make sure no channel is visible to everyone, set the system messages channel to none, and create a private channel for staff.
+4. Copy `.env.example` to `.env` and fill it in. For a hosted database, download its CA certificate and set `DATABASE_CA_FILE` to the file's path.
+5. Install, then print the invite link and open it to add the bot to the server:
 
    ```bash
    npm install
@@ -36,35 +33,43 @@ You need Node 20 or newer.
    npm run invite
    ```
 
-   Open the printed link and pick the test server.
-6. Start the bot and leave it running:
+6. Build and start the bot. It creates its database tables on first start.
 
    ```bash
-   npm run dev
+   npm run build
    ```
 
-The token is a password. It lives only in `.env`, which git ignores.
+   ```bash
+   npm start
+   ```
 
-## Run the phone test
+7. In the staff channel, run `/pilot setup` and pick that channel. Every ordinary member gets a private room, and so does everyone who joins later.
 
-You need three accounts in the test server:
+The token and the database connection string are passwords. They live only in `.env`, which git ignores.
 
-- One **admin** account to run the commands. Desktop is fine.
-- Two **ordinary** accounts on phones, ideally one iPhone and one Android. They must not be the owner or an administrator, because admins can see every channel and AutoMod never applies to them.
+Administrators are not given a room. An administrator can see every channel, so they could not be anonymous in a pod; someone who runs the pilot and wants to take part needs a second, ordinary account.
 
-Run the commands from any channel the ordinary accounts cannot see.
+## Staff commands
 
-1. Run `/pilot-test setup` with the two ordinary accounts, then open the new room on each phone.
-2. Send a voice note from each phone. The first mode is `webhook-voice`.
-3. Run `/pilot-test mode` for `bot-voice`, then `forward`, then `webhook-file`, sending a voice note from each phone after every switch.
-4. Type a text message in the room.
-5. Run `/pilot-test automod enabled:True`, then type text and send a voice note from an ordinary account.
-6. On an ordinary account, open the room's member list, then try an @mention and a search for the other tester's name.
-7. React to a note with an emoji.
-8. Set `NOTE_CAP_SECONDS=20` in `.env`, restart the bot, and send a 30-second note.
-9. Run `/pilot-test teardown`.
+Only administrators can use these.
 
-`/pilot-test status` shows the current mode and rooms at any time.
+| Command | What it does |
+| --- | --- |
+| `/pilot setup` | Sets the staff channel and gives every member a room |
+| `/pilot status` | Shows sign-ups, pods and the current settings |
+| `/pilot open-pods` | Matches the people waiting into pods and opens them |
+| `/pilot set` | Changes pod size, the launch number, the voice note limit or the digest hour |
+| `/pilot interests` | Replaces the interests offered on the sign-up form |
+| `/pilot digest` | Shows the activity digest now |
+
+| Setting | Default |
+| --- | --- |
+| Pod size | 6 |
+| Sign-ups before the first pods open | 30 |
+| Voice note limit | 60 seconds |
+| Daily digest | 14:00 UTC |
+
+After the first pods have opened, `/pilot open-pods` forms a new pod whenever a full pod's worth of people is waiting.
 
 ## Develop
 
@@ -76,24 +81,18 @@ npm run typecheck
 npm test
 ```
 
-```bash
-npm run build
-```
+The tests use an in-process Postgres, so nothing needs installing. To run them against a real server, set `TEST_DATABASE_URL`; its `public` schema is wiped first.
 
 | File | What it holds |
 | --- | --- |
-| `src/index.ts` | Start-up and the message, reaction and command events |
-| `src/relay.ts` | The four ways of carrying a note into a pod-mate's room |
-| `src/rooms.ts` | Creating and deleting pod rooms and the pod card |
-| `src/permissions.ts` | What members and the bot may do in a room, and the invite permissions |
-| `src/commands.ts` | The `/pilot-test` command |
-| `src/automod.ts` | The server-wide text block |
-| `src/store.ts` | Pod state, saved to `data/state.json`, and the links between copies of a note |
-| `src/voice.ts` | Voice-note detection, details and the length limit |
-
-## Known limits
-
-- One test pod per server.
-- State is a local file, and the links used to mirror reactions are lost on restart.
-- Removing a reaction is not mirrored.
-- The note log is one JSON line per note on the console.
+| `src/index.ts` | Start-up and event wiring |
+| `src/commands.ts` | The `/pilot` staff command |
+| `src/members.ts` | Giving members rooms, and tidying up when they leave |
+| `src/intake.ts` | The welcome message and sign-up form |
+| `src/matching.ts` | Placing people into pods |
+| `src/pods.ts` | Opening the pods the matcher planned |
+| `src/relay.ts` | Relaying voice notes and mirroring reactions |
+| `src/podCard.ts` | The pinned pod card |
+| `src/staff.ts` | Staff channel messages and the digest |
+| `src/settings.ts` | Settings staff can change, and their limits |
+| `src/db/` | The database connection, tables and queries |

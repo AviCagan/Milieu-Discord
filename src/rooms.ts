@@ -1,83 +1,68 @@
-import { ChannelType, OverwriteType, type Guild, type GuildMember, type TextChannel } from 'discord.js';
-import type { RelayMode } from './config.js';
+import { ChannelType, OverwriteType, type CategoryChannel, type Guild, type TextChannel } from 'discord.js';
 import { BOT_ROOM_ALLOW, MEMBER_ALLOW, MEMBER_DENY } from './permissions.js';
-import { testIdentities } from './podNames.js';
-import { forgetWebhook } from './relay.js';
-import type { Pod, Room } from './store.js';
 
 // Every room carries the same neutral name, so a leaked channel name says nothing about who is in it.
 const ROOM_NAME = 'your-pod';
 const CATEGORY_NAME = 'Pods';
+// Discord allows 50 channels in a category.
+const ROOMS_PER_CATEGORY = 50;
 
-function podCard(pod: Pod, viewer: Room): string {
-  const lines = pod.rooms.map((room) =>
-    room.memberId === viewer.memberId ? `- **${room.podName}** (you)` : `- **${room.podName}**`,
+// Rooms are created one at a time per server, so two people joining together
+// cannot both take the last free slot in a category.
+const queues = new Map<string, Promise<unknown>>();
+
+function inTurn<T>(guildId: string, task: () => Promise<T>): Promise<T> {
+  const run = (queues.get(guildId) ?? Promise.resolve()).then(task, task);
+  queues.set(
+    guildId,
+    run.catch(() => undefined),
   );
-  return [
-    '**Your pod**',
-    ...lines,
-    '',
-    'Hold the microphone button to record a voice note. Everyone above hears it, and you hear theirs here.',
-    'This pod is voice notes only, so typed messages are removed.',
-  ].join('\n');
+  return run;
 }
 
-/** Create one private room per member and post the pod card in each. */
-export async function createPod(options: {
-  guild: Guild;
-  members: GuildMember[];
-  mode: RelayMode;
-}): Promise<Pod> {
-  const { guild, members, mode } = options;
-  const botId = guild.client.user.id;
-  const everyone = guild.roles.everyone.id;
-  const identities = testIdentities(members.length);
-
-  const category = await guild.channels.create({
+async function categoryWithSpace(guild: Guild): Promise<CategoryChannel> {
+  const existing = guild.channels.cache.find(
+    (channel): channel is CategoryChannel =>
+      channel.type === ChannelType.GuildCategory &&
+      channel.name === CATEGORY_NAME &&
+      channel.children.cache.size < ROOMS_PER_CATEGORY,
+  );
+  if (existing) return existing;
+  return guild.channels.create({
     name: CATEGORY_NAME,
     type: ChannelType.GuildCategory,
     permissionOverwrites: [
-      { id: everyone, type: OverwriteType.Role, deny: ['ViewChannel'] },
-      { id: botId, type: OverwriteType.Member, allow: [...BOT_ROOM_ALLOW] },
+      { id: guild.roles.everyone.id, type: OverwriteType.Role, deny: ['ViewChannel'] },
+      { id: guild.client.user.id, type: OverwriteType.Member, allow: [...BOT_ROOM_ALLOW] },
     ],
   });
+}
 
-  const pod: Pod = { guildId: guild.id, categoryId: category.id, rooms: [], mode, automodRuleId: null };
-  const channels: TextChannel[] = [];
-
-  for (const [index, member] of members.entries()) {
-    const identity = identities[index];
-    if (!identity) throw new Error('Ran out of test pod names.');
-    const channel = await guild.channels.create({
+/** Create a private room that only this member and the bot can see. */
+export function createRoom(guild: Guild, userId: string): Promise<TextChannel> {
+  return inTurn(guild.id, async () => {
+    const category = await categoryWithSpace(guild);
+    return guild.channels.create({
       name: ROOM_NAME,
       type: ChannelType.GuildText,
       parent: category.id,
       permissionOverwrites: [
-        { id: everyone, type: OverwriteType.Role, deny: ['ViewChannel'] },
-        { id: botId, type: OverwriteType.Member, allow: [...BOT_ROOM_ALLOW] },
-        { id: member.id, type: OverwriteType.Member, allow: [...MEMBER_ALLOW], deny: [...MEMBER_DENY] },
+        { id: guild.roles.everyone.id, type: OverwriteType.Role, deny: ['ViewChannel'] },
+        { id: guild.client.user.id, type: OverwriteType.Member, allow: [...BOT_ROOM_ALLOW] },
+        { id: userId, type: OverwriteType.Member, allow: [...MEMBER_ALLOW], deny: [...MEMBER_DENY] },
       ],
     });
-    channels.push(channel);
-    pod.rooms.push({ channelId: channel.id, memberId: member.id, ...identity });
-  }
-
-  for (const [index, channel] of channels.entries()) {
-    const room = pod.rooms[index];
-    if (!room) continue;
-    const card = await channel.send({ content: podCard(pod, room), allowedMentions: { parse: [] } });
-    // Pinning is a nicety. The test still works if Discord refuses it.
-    await card.pin().catch(() => undefined);
-  }
-
-  return pod;
+  });
 }
 
-/** Delete the pod's rooms and category. Channels that are already gone are skipped. */
-export async function deletePod(guild: Guild, pod: Pod): Promise<void> {
-  for (const id of [...pod.rooms.map((room) => room.channelId), pod.categoryId]) {
-    forgetWebhook(id);
-    const channel = await guild.channels.fetch(id).catch(() => null);
-    await channel?.delete('Pilot test teardown');
-  }
+/** A member's room as a text channel, or null if it is gone. */
+export async function fetchRoom(guild: Guild, channelId: string | null): Promise<TextChannel | null> {
+  if (!channelId) return null;
+  const channel = await guild.channels.fetch(channelId).catch(() => null);
+  return channel?.type === ChannelType.GuildText ? channel : null;
+}
+
+export async function deleteRoom(guild: Guild, channelId: string): Promise<void> {
+  const channel = await guild.channels.fetch(channelId).catch(() => null);
+  await channel?.delete().catch(() => undefined);
 }

@@ -1,0 +1,203 @@
+import { ChannelType, MessageFlags, type Guild, type GuildMember, type Message } from 'discord.js';
+
+/**
+ * A stand-in for a Discord server, just detailed enough to drive the bot's own logic in tests.
+ * It records what the bot posts, so a test can check what each member would have seen.
+ */
+
+export interface Posted {
+  id: string;
+  content: string;
+  /** Set when the message was posted through a webhook, i.e. as a relayed voice note. */
+  via?: { username: string; avatarURL: string; voiceNote: boolean };
+  pinned: boolean;
+  deleted: boolean;
+  reactions: string[];
+}
+
+let nextId = 1000;
+const newId = () => String((nextId += 1));
+
+export class FakeRoom {
+  readonly type = ChannelType.GuildText;
+  readonly id = newId();
+  readonly posts: Posted[] = [];
+  deleted = false;
+  private hook: { owner: { id: string }; token: string; send: (payload: Record<string, unknown>) => Promise<Posted> } | null =
+    null;
+
+  constructor(
+    private readonly server: FakeServer,
+    readonly parentId: string | null,
+    readonly overwrites: unknown[],
+  ) {}
+
+  private post(content: string, via?: Posted['via']): Posted {
+    const posted: Posted = { id: newId(), content, pinned: false, deleted: false, reactions: [], ...(via ? { via } : {}) };
+    this.posts.push(posted);
+    return posted;
+  }
+
+  private handle(posted: Posted) {
+    return {
+      id: posted.id,
+      pin: async () => void (posted.pinned = true),
+      delete: async () => void (posted.deleted = true),
+    };
+  }
+
+  /** What a member would currently see in this room. */
+  get visible(): Posted[] {
+    return this.posts.filter((posted) => !posted.deleted);
+  }
+
+  send = async (message: string | { content?: string }) =>
+    this.handle(this.post(typeof message === 'string' ? message : (message.content ?? '')));
+
+  messages = {
+    edit: async (id: string, message: { content: string }) => {
+      const posted = this.posts.find((candidate) => candidate.id === id && !candidate.deleted);
+      if (!posted) throw new Error('Unknown Message');
+      posted.content = message.content;
+      return this.handle(posted);
+    },
+    react: async (id: string, emoji: string) => {
+      this.posts.find((candidate) => candidate.id === id)?.reactions.push(emoji);
+    },
+  };
+
+  fetchWebhooks = async () => ({ find: () => this.hook ?? undefined });
+
+  createWebhook = async () => {
+    this.hook = {
+      owner: { id: this.server.botId },
+      token: 'in-memory-only',
+      send: async (payload) =>
+        this.post('', {
+          username: String(payload.username),
+          avatarURL: String(payload.avatarURL),
+          voiceNote: payload.flags === MessageFlags.IsVoiceMessage,
+        }),
+    };
+    return this.hook;
+  };
+
+  delete = async () => {
+    this.deleted = true;
+    this.server.channels.delete(this.id);
+  };
+
+  isTextBased = () => true;
+}
+
+class FakeCategory {
+  readonly type = ChannelType.GuildCategory;
+  readonly id = newId();
+  constructor(
+    private readonly server: FakeServer,
+    readonly name: string,
+  ) {}
+  get children() {
+    const size = [...this.server.channels.values()].filter(
+      (channel) => channel instanceof FakeRoom && channel.parentId === this.id,
+    ).length;
+    return { cache: { size } };
+  }
+}
+
+export class FakeServer {
+  readonly id = `server-${newId()}`;
+  readonly botId = 'bot';
+  readonly channels = new Map<string, FakeRoom | FakeCategory>();
+  readonly people = new Map<string, { admin: boolean; bot: boolean }>();
+
+  /** A channel made by hand, such as the staff channel. */
+  addRoom(): FakeRoom {
+    const room = new FakeRoom(this, null, []);
+    this.channels.set(room.id, room);
+    return room;
+  }
+
+  room(id: string | null | undefined): FakeRoom {
+    const channel = id ? this.channels.get(id) : undefined;
+    if (!(channel instanceof FakeRoom)) throw new Error(`No room ${id}`);
+    return channel;
+  }
+
+  get categories(): FakeCategory[] {
+    return [...this.channels.values()].filter((channel): channel is FakeCategory => channel instanceof FakeCategory);
+  }
+
+  get guild(): Guild {
+    const server = this;
+    const guild = {
+      id: this.id,
+      name: 'Test server',
+      client: { user: { id: this.botId } },
+      roles: { everyone: { id: 'everyone' } },
+      channels: {
+        cache: { find: (test: (channel: unknown) => boolean) => [...server.channels.values()].find(test) },
+        fetch: async (id: string) => {
+          const channel = server.channels.get(id);
+          if (!channel) throw new Error('Unknown Channel');
+          return channel;
+        },
+        create: async (options: { name: string; type: ChannelType; parent?: string; permissionOverwrites: unknown[] }) => {
+          const channel =
+            options.type === ChannelType.GuildCategory
+              ? new FakeCategory(server, options.name)
+              : new FakeRoom(server, options.parent ?? null, options.permissionOverwrites);
+          server.channels.set(channel.id, channel);
+          return channel;
+        },
+      },
+      members: {
+        fetch: async () => new Map([...server.people.keys()].map((userId) => [userId, server.member(userId)])),
+      },
+    };
+    return guild as unknown as Guild;
+  }
+
+  join(userId: string, options: { admin?: boolean; bot?: boolean } = {}): GuildMember {
+    this.people.set(userId, { admin: options.admin ?? false, bot: options.bot ?? false });
+    return this.member(userId);
+  }
+
+  member(userId: string): GuildMember {
+    const person = this.people.get(userId);
+    if (!person) throw new Error(`${userId} is not in the server`);
+    return {
+      id: userId,
+      guild: this.guild,
+      user: { bot: person.bot },
+      permissions: { has: () => person.admin },
+    } as unknown as GuildMember;
+  }
+
+  /** A message a member posts in a room. `voiceSeconds` makes it a voice note of that length. */
+  message(userId: string, room: FakeRoom, options: { voiceSeconds?: number } = {}): Message & { removed: boolean } {
+    const voice = options.voiceSeconds !== undefined;
+    const message = {
+      id: newId(),
+      removed: false,
+      inGuild: () => true,
+      author: { id: userId, bot: false },
+      webhookId: null,
+      channelId: room.id,
+      channel: room,
+      guildId: this.id,
+      guild: this.guild,
+      createdAt: new Date(),
+      flags: { has: (flag: number) => voice && flag === MessageFlags.IsVoiceMessage },
+      attachments: {
+        first: () =>
+          voice
+            ? // A data: URL, so fetching the audio needs no network.
+              { url: 'data:audio/ogg;base64,T2dnUw==', name: 'voice-message.ogg', duration: options.voiceSeconds, waveform: 'AAAA' }
+            : undefined,
+      },
+      delete: async () => void (message.removed = true),
+    };
+    return message as unknown as Message & { removed: boolean };
+  }
+}

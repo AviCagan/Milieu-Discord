@@ -1,82 +1,120 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'node:test';
 import { loadConfig } from '../src/config.js';
+import { connectionOptions } from '../src/db/client.js';
+import type { PodMate } from '../src/db/store.js';
 import { BOT_ROOM_ALLOW, INVITE_PERMISSIONS, MEMBER_ALLOW, MEMBER_DENY } from '../src/permissions.js';
-import { testIdentities } from '../src/podNames.js';
-import { Store, type Pod } from '../src/store.js';
+import { renderPodCard } from '../src/podCard.js';
+import { avatarUrl, cleanPodName } from '../src/podNames.js';
+import { DEFAULT_SETTINGS, mergeSettings, numberSettingProblem, parseInterests } from '../src/settings.js';
+import { renderDigest, splitMessage } from '../src/staff.js';
 import { exceedsCap, formatDuration } from '../src/voice.js';
 
-const pod: Pod = {
-  guildId: 'g1',
-  categoryId: 'c0',
-  mode: 'webhook-voice',
-  automodRuleId: null,
-  rooms: [
-    { channelId: 'c1', memberId: 'm1', podName: 'Quiet Maple', avatarUrl: 'https://example.com/0.png' },
-    { channelId: 'c2', memberId: 'm2', podName: 'Blue Heron', avatarUrl: 'https://example.com/1.png' },
-  ],
-};
-
-test('a room is found by its channel, and unknown channels are not', () => {
-  const store = new Store(null);
-  store.setPod(pod);
-  assert.equal(store.findRoom('c2')?.room.memberId, 'm2');
-  assert.equal(store.findRoom('c2')?.pod.guildId, 'g1');
-  assert.equal(store.findRoom('elsewhere'), undefined);
+test('the defaults match what was agreed for the pilot', () => {
+  assert.equal(DEFAULT_SETTINGS.podSize, 6);
+  assert.equal(DEFAULT_SETTINGS.podsOpenAt, 30);
+  assert.equal(DEFAULT_SETTINGS.noteCapSeconds, 60);
 });
 
-test('a reaction on any copy of a note reaches every other copy, and only those', () => {
-  const store = new Store(null);
-  store.linkNote([
-    { channelId: 'c1', messageId: 'original' },
-    { channelId: 'c2', messageId: 'copy-a' },
-    { channelId: 'c3', messageId: 'copy-b' },
-  ]);
-  assert.deepEqual(
-    store.otherCopies('copy-a').map((copy) => copy.messageId),
-    ['original', 'copy-b'],
-  );
-  assert.deepEqual(store.otherCopies('not-a-note'), []);
+test('saved settings lie over the defaults, and bad saved values are ignored', () => {
+  assert.deepEqual(mergeSettings(null), DEFAULT_SETTINGS);
+  const merged = mergeSettings({ podSize: 4, noteCapSeconds: 'long', podsOpenAt: -3, interests: ['Chess', 'Tea'] });
+  assert.equal(merged.podSize, 4);
+  assert.equal(merged.noteCapSeconds, DEFAULT_SETTINGS.noteCapSeconds);
+  assert.equal(merged.podsOpenAt, DEFAULT_SETTINGS.podsOpenAt);
+  assert.deepEqual(merged.interests, ['Chess', 'Tea']);
+  assert.notEqual(mergeSettings(null).interests, DEFAULT_SETTINGS.interests, 'the default list is never shared');
 });
 
-test('old note links are dropped once the limit is passed', () => {
-  const store = new Store(null);
-  for (let index = 0; index < 501; index += 1) {
-    store.linkNote([
-      { channelId: 'c1', messageId: `o${index}` },
-      { channelId: 'c2', messageId: `c${index}` },
-    ]);
+test('number settings are held to sensible ranges', () => {
+  assert.equal(numberSettingProblem('podSize', 6), null);
+  assert.match(numberSettingProblem('podSize', 1) ?? '', /2 to 10/);
+  assert.match(numberSettingProblem('noteCapSeconds', 2.5) ?? '', /whole number/);
+  assert.equal(numberSettingProblem('digestHourUtc', 0), null);
+  assert.notEqual(numberSettingProblem('digestHourUtc', 24), null);
+});
+
+test('an interests list is tidied, and a bad one is explained', () => {
+  assert.deepEqual(parseInterests(' Music,  Film  and TV ,music,,Books '), { interests: ['Music', 'Film and TV', 'Books'] });
+  assert.ok('problem' in parseInterests('Music'));
+  assert.ok('problem' in parseInterests(Array.from({ length: 26 }, (_, i) => `Thing ${i}`).join(',')));
+  assert.ok('problem' in parseInterests(`Music, ${'x'.repeat(51)}`));
+});
+
+test('pod names are tidied and held to one or two plain words', () => {
+  assert.deepEqual(cleanPodName('  Quiet   Maple '), { podName: 'Quiet Maple' });
+  assert.deepEqual(cleanPodName("O'Brien-Lee"), { podName: "O'Brien-Lee" });
+  assert.deepEqual(cleanPodName('Søren'), { podName: 'Søren' });
+  for (const bad of ['ab', 'x'.repeat(25), 'One Two Three', 'Quiet_Maple', '@everyone', 'Discord Fan', 'big clyde']) {
+    assert.ok('problem' in cleanPodName(bad), `"${bad}" should be refused`);
   }
-  assert.deepEqual(store.otherCopies('o0'), []);
-  assert.equal(store.otherCopies('o500').length, 1);
 });
 
-test('pods survive a restart, and nothing secret is written', () => {
-  const file = join(mkdtempSync(join(tmpdir(), 'pods-')), 'nested', 'state.json');
-  new Store(file).setPod(pod);
-  assert.deepEqual(new Store(file).getPod('g1'), pod);
-  assert.doesNotMatch(readFileSync(file, 'utf8'), /token/i);
-
-  const reopened = new Store(file);
-  reopened.deletePod('g1');
-  assert.equal(new Store(file).getPod('g1'), undefined);
+test('avatar colours map onto Discord default avatars', () => {
+  assert.equal(avatarUrl(0), 'https://cdn.discordapp.com/embed/avatars/0.png');
+  assert.equal(avatarUrl(7), 'https://cdn.discordapp.com/embed/avatars/1.png');
 });
 
-test('the note cap passes a note of exactly the limit and stops a longer one', () => {
-  assert.equal(exceedsCap(600, 600), false);
-  assert.equal(exceedsCap(600.4, 600), true);
-  assert.equal(formatDuration(600), '10:00');
+test('the note limit passes a note of exactly the limit and stops a longer one', () => {
+  assert.equal(exceedsCap(60, 60), false);
+  assert.equal(exceedsCap(60.4, 60), true);
+  assert.equal(formatDuration(60), '1:00');
   assert.equal(formatDuration(65.4), '1:05');
 });
 
-test('test identities are distinct and capped', () => {
-  const identities = testIdentities(6);
-  assert.equal(new Set(identities.map((identity) => identity.podName)).size, 6);
-  assert.ok(identities.every((identity) => identity.avatarUrl.startsWith('https://cdn.discordapp.com/')));
-  assert.throws(() => testIdentities(9));
+const mate = (memberId: number, podName: string, lastNoteAt: Date | null): PodMate => ({
+  seatId: memberId,
+  memberId,
+  podName,
+  avatar: 0,
+  roomChannelId: `room-${memberId}`,
+  cardMessageId: null,
+  lastNoteAt,
+});
+
+test('the pod card names everyone, marks the viewer and shows when each last spoke', () => {
+  const roster = [mate(1, 'Quiet Maple', new Date('2026-12-03T10:00:00Z')), mate(2, 'Blue Heron', null)];
+  const card = renderPodCard(roster, 2, 60);
+  assert.match(card, /- \*\*Quiet Maple\*\* · last note <t:1796292000:R>/);
+  assert.match(card, /- \*\*Blue Heron\*\* \(you\) · no notes yet/);
+  assert.match(card, /up to 1:00/);
+  assert.doesNotMatch(renderPodCard(roster, 1, 60), /Blue Heron\*\* \(you\)/);
+});
+
+test('the digest gives totals and one line per pod', () => {
+  const digest = renderDigest(
+    { signedUp: 34, seated: 30, waiting: 4, pods: 5 },
+    [
+      {
+        podId: 3,
+        genderRecipe: 'mixed',
+        ageRecipe: 'narrow',
+        seated: 6,
+        notesLastDay: 12,
+        secondsLastDay: 520,
+        activeLastDay: 4,
+        activeLast3Days: 5,
+        activeLast7Days: 6,
+        lastNoteAt: null,
+      },
+    ],
+    '2026-12-10',
+  );
+  assert.match(digest, /Signed up: 34 · In pods: 30 · Waiting: 4 · Pods: 5/);
+  assert.match(digest, /\*\*Pod 3\*\* \(mixed, narrow age\) · 6 seated · 12 notes and 8:40 of audio in 24h/);
+  assert.match(digest, /active in 1\/3\/7 days: 4\/5\/6 · no notes yet/);
+});
+
+test('long staff messages are cut at line ends to fit Discord', () => {
+  const lines = Array.from({ length: 100 }, (_, i) => `line ${i} ${'x'.repeat(60)}`);
+  const parts = splitMessage(lines.join('\n'));
+  assert.ok(parts.length > 1);
+  assert.ok(parts.every((part) => part.length <= 2000));
+  assert.deepEqual(parts.join('\n').split('\n'), lines);
+  assert.deepEqual(splitMessage('short'), ['short']);
 });
 
 test('no permission is both allowed and denied to a member, and the invite covers all of them', () => {
@@ -88,11 +126,20 @@ test('no permission is both allowed and denied to a member, and the invite cover
   }
 });
 
-test('config has sensible defaults and refuses bad values', () => {
-  const config = loadConfig({ DISCORD_TOKEN: 'x' });
-  assert.equal(config.noteCapSeconds, 600);
-  assert.equal(config.defaultMode, 'webhook-voice');
-  assert.throws(() => loadConfig({}), /DISCORD_TOKEN/);
-  assert.throws(() => loadConfig({ DISCORD_TOKEN: 'x', RELAY_MODE: 'carrier-pigeon' }), /RELAY_MODE/);
-  assert.throws(() => loadConfig({ DISCORD_TOKEN: 'x', NOTE_CAP_SECONDS: '-5' }), /NOTE_CAP_SECONDS/);
+test('the bot will not start without its token and database', () => {
+  const config = loadConfig({ DISCORD_TOKEN: 'x', DATABASE_URL: 'postgres://localhost/pods' });
+  assert.equal(config.databaseCaFile, null);
+  assert.throws(() => loadConfig({ DATABASE_URL: 'postgres://localhost/pods' }), /DISCORD_TOKEN/);
+  assert.throws(() => loadConfig({ DISCORD_TOKEN: 'x' }), /DATABASE_URL/);
+});
+
+test('a CA file turns on a checked, encrypted database connection', () => {
+  const caFile = join(mkdtempSync(join(tmpdir(), 'ca-')), 'ca.crt');
+  writeFileSync(caFile, 'CERTIFICATE TEXT');
+  const options = connectionOptions('postgres://user:pw@db.example.com:5432/pods?sslmode=require', caFile);
+  assert.deepEqual(options.ssl, { ca: 'CERTIFICATE TEXT' });
+  assert.doesNotMatch(options.connectionString ?? '', /sslmode/, 'the string must not override the CA setting');
+
+  const plain = connectionOptions('postgres://user:pw@localhost:5432/pods', null);
+  assert.deepEqual(plain, { connectionString: 'postgres://user:pw@localhost:5432/pods' });
 });
