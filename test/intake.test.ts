@@ -55,7 +55,7 @@ test('after the form a person picks a picture and a colour from the lists', asyn
   const shown = await submitForm(stage, 'a', { ...form, lonely: 4 });
   assert.match(shown.told, /Pick your picture.*Yours is \*\*\w+ on \w+\*\* at the moment/s);
   assert.equal(shown.options.length, 20 + 6, 'twenty pictures and six colours');
-  assert.deepEqual(shown.options.slice(0, 3), ['1  Sun', '2  Moon', '3  Star']);
+  assert.deepEqual(shown.options.slice(0, 3), ['Sun', 'Moon', 'Star']);
   assert.deepEqual(shown.buttons, ['Next: pick a nickname']);
   // The loneliness answer from the form is already on record.
   const member = await memberByUser(db, server.id, 'a');

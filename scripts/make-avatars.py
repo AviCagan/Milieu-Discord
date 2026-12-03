@@ -71,7 +71,7 @@ def sheet():
         radius = (cell / 2 - 12) * SCALE
         draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill='#3A3C43')
         glyph(draw, (x, y), int(radius * 1.15), symbol, 'white', '#3A3C43')
-        draw.text((x, y + radius + 18 * SCALE), f'{index + 1}  {name}', font=text, fill='#DBDEE1', anchor='mm')
+        draw.text((x, y + radius + 18 * SCALE), name, font=text, fill='#DBDEE1', anchor='mm')
     top = (pad + rows * (cell + label) + 30) * SCALE
     draw.text((pad * SCALE, top), 'Colours', font=small, fill='#949BA4', anchor='lm')
     gap = (width - pad * 2) / len(COLOURS)

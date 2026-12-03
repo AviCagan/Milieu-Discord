@@ -199,7 +199,7 @@ function lookChoice(avatar: number, withSheet: boolean) {
         new StringSelectMenuBuilder()
           .setCustomId(INTAKE_PICTURE)
           .setPlaceholder('Picture')
-          .addOptions(PICTURES.map((name, index) => ({ label: `${index + 1}  ${name}`, value: String(index), default: index === picture }))),
+          .addOptions(PICTURES.map((name, index) => ({ label: name, value: String(index), default: index === picture }))),
       ),
       new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
         new StringSelectMenuBuilder()
