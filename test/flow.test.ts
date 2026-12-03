@@ -1,22 +1,14 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import type { Client, MessageReaction, ModalSubmitInteraction, User } from 'discord.js';
+import { PermissionFlagsBits, type Client, type MessageReaction, type User } from 'discord.js';
 import type { Db } from '../src/db/client.js';
-import {
-  counts,
-  getGuildSettings,
-  memberByUser,
-  openSeat,
-  podRoster,
-  saveSettings,
-  setStaffChannel,
-} from '../src/db/store.js';
-import { handleIntakeForm } from '../src/intake.js';
-import { ensureRoom, handleLeave, syncRooms } from '../src/members.js';
+import { counts, getGuildSettings, memberByUser, openSeat, podRoster } from '../src/db/store.js';
+import { handleJoin, handleLeave, syncRooms } from '../src/members.js';
 import { openPods } from '../src/pods.js';
 import { handleRoomMessage, mirrorReaction } from '../src/relay.js';
 import { testDb } from './helpers/db.js';
-import { FakeServer, type FakeRoom } from './helpers/discord.js';
+import { FakeServer } from './helpers/discord.js';
+import { allPosts, deskOf, heard, lastPost, podCard, podRoomOf, setUp, signUp, type Stage } from './helpers/scenario.js';
 
 /**
  * One story, told in order: a server is set up, six people sign up, pods open, notes are
@@ -24,9 +16,9 @@ import { FakeServer, type FakeRoom } from './helpers/discord.js';
  */
 
 let db: Db;
+let stage: Stage;
 const server = new FakeServer();
 const guild = server.guild;
-let staff: FakeRoom;
 
 const PEOPLE = [
   { userId: 'u1', podName: 'Amber Fox', gender: 'woman' },
@@ -39,74 +31,63 @@ const PEOPLE = [
 
 before(async () => {
   db = await testDb();
-  staff = server.addRoom();
-  await setStaffChannel(db, server.id, staff.id);
-  await saveSettings(db, server.id, { podSize: 3, podsOpenAt: 6 });
-});
-after(() => db.close());
-
-const roomOf = async (userId: string) => server.room((await memberByUser(db, server.id, userId))?.roomChannelId);
-const lastPost = (room: FakeRoom) => room.visible.at(-1)?.content ?? '';
-
-/** Fill in and submit the sign-up form as this person, from their own room. */
-async function submitForm(
-  userId: string,
-  form: { podName: string; gender: string; adult?: boolean },
-): Promise<{ replies: string[]; updates: string[] }> {
-  const room = await roomOf(userId);
-  const seen = { replies: [] as string[], updates: [] as string[] };
-  const interaction = {
-    channelId: room.id,
-    user: { id: userId },
-    guildId: server.id,
-    guild,
-    fields: {
-      getCheckbox: () => form.adult ?? true,
-      getStringSelectValues: (id: string) => ({ gender: [form.gender], age: ['1'], interests: ['Music', 'Books'] })[id] ?? [],
-      getTextInputValue: () => form.podName,
-    },
-    isFromMessage: () => true,
-    update: async (message: { content: string }) => void seen.updates.push(message.content),
-    reply: async (message: { content: string }) => void seen.replies.push(message.content),
-    followUp: (message: { content: string }) => room.send(message),
-  };
-  await handleIntakeForm(interaction as unknown as ModalSubmitInteraction<'cached'>, db);
-  return seen;
-}
-
-test('setup gives every ordinary member a private room with the welcome', async () => {
+  stage = await setUp(server, db, { podSize: 3, podsOpenAt: 6 });
   server.join('admin', { admin: true });
   server.join('helper-bot', { bot: true });
   for (const person of PEOPLE) server.join(person.userId);
+});
+after(() => db.close());
 
-  assert.equal(await syncRooms(guild, db), 6);
-  assert.equal(await syncRooms(guild, db), 0, 'running it again makes no second room');
-  assert.equal(await memberByUser(db, server.id, 'admin'), undefined, 'staff get no room');
-  assert.equal(server.categories.length, 1);
+test('setup makes the two shared channels, with sign-up at the top, and no private rooms yet', async () => {
+  assert.equal(stage.intake.name, 'rules-and-intake');
+  assert.equal(stage.about.name, 'what-is-milieu');
+  assert.ok(Number(stage.intake.id) < Number(stage.about.id), 'sign-up and rules come first');
+  assert.match(lastPost(stage.intake), /Get started/);
+  assert.equal(stage.about.visible.length, 0, 'the description is left for staff to write');
 
-  const room = await roomOf('u1');
-  assert.match(lastPost(room), /Get started/);
-  assert.equal(room.overwrites.length, 3, 'hidden from everyone, open to the bot and the member');
+  const everyone = stage.intake.overwrites[0] as { allow: bigint[]; deny: bigint[] };
+  assert.ok(everyone.allow.includes(PermissionFlagsBits.ViewChannel));
+  assert.ok(everyone.deny.includes(PermissionFlagsBits.SendMessages), 'members read the shared channels but cannot post');
+
+  assert.equal(await syncRooms(guild, db), 0);
+  assert.equal(server.named('your-pod').length, 0);
 });
 
-test('the sign-up form refuses anyone who does not tick the 18+ box, and a taken pod name', async () => {
-  const unticked = await submitForm('u1', { podName: 'Amber Fox', gender: 'woman', adult: false });
-  assert.match(unticked.replies[0] ?? '', /18 or older/);
-  assert.equal((await memberByUser(db, server.id, 'u1'))?.signedUp, false);
+test('the sign-up form refuses an unticked 18+ box, a taken pod name and staff accounts', async () => {
+  assert.match(await signUp(stage, 'u1', { podName: 'Amber Fox', gender: 'woman', adult: false }), /18 or older/);
+  assert.equal((await memberByUser(db, server.id, 'u1'))?.signedUp ?? false, false);
+  assert.equal(server.named('your-pod').length, 0, 'no rooms are made for a refused sign-up');
 
-  const first = await submitForm('u1', { podName: 'Amber Fox', gender: 'woman' });
-  assert.match(first.updates[0] ?? '', /signed up as \*\*Amber Fox\*\*.*6 people.*So far there are 1/);
-  const room = await roomOf('u1');
-  assert.match(room.visible.at(-2)?.content ?? '', /colour/);
-  assert.match(lastPost(room), /How often do you feel lonely/);
-  assert.match(lastPost(staff), /Sign-up 1: \*\*Amber Fox\*\*/);
+  assert.match(await signUp(stage, 'admin', { podName: 'The Boss', gender: 'man' }), /Staff accounts cannot join/);
 
-  const taken = await submitForm('u2', { podName: 'amber fox', gender: 'woman' });
-  assert.match(taken.replies[0] ?? '', /already has the pod name/);
+  await signUp(stage, 'u1', { podName: 'Amber Fox', gender: 'woman' });
+  assert.match(await signUp(stage, 'u2', { podName: 'amber fox', gender: 'woman' }), /already has the pod name/);
+});
+
+test('signing up gives a pod room above a front desk, with the last questions waiting at the desk', async () => {
+  const room = await podRoomOf(stage, 'u1');
+  const desk = await deskOf(stage, 'u1');
+  assert.deepEqual([room.name, desk.name], ['your-pod', 'front-desk']);
+  assert.ok(Number(room.id) < Number(desk.id), 'the pod room is made first, so it sits above the desk');
+  assert.equal(room.parentId, desk.parentId);
+
+  const mine = (channel: typeof room) => channel.overwrites[2] as { id: string; allow: bigint[]; deny: bigint[] };
+  assert.equal(mine(room).id, 'u1');
+  assert.ok(mine(room).allow.includes(PermissionFlagsBits.SendVoiceMessages));
+  assert.ok(mine(desk).deny.includes(PermissionFlagsBits.SendMessages), 'the desk is used through buttons only');
+
+  assert.match(lastPost(room), /quiet until your pod opens/);
+  const posts = desk.visible.map((post) => post.content);
+  assert.match(posts[0] ?? '', /signed up as \*\*Amber Fox\*\*.*6 people.*So far there are 1/);
+  assert.match(posts[1] ?? '', /Front desk/);
+  assert.ok(desk.visible[1]?.pinned, 'the desk buttons are pinned');
+  assert.match(posts[2] ?? '', /colour/);
+  assert.match(posts[3] ?? '', /How often do you feel lonely/);
+  assert.match(lastPost(stage.staff), /Sign-up 1: \*\*Amber Fox\*\*/);
 });
 
 test('a voice note sent before pods open is held back', async () => {
-  const room = await roomOf('u1');
+  const room = await podRoomOf(stage, 'u1');
   const note = server.message('u1', room, { voiceSeconds: 10 });
   await handleRoomMessage(note, db);
   assert.equal(note.removed, true);
@@ -115,12 +96,12 @@ test('a voice note sent before pods open is held back', async () => {
 
 test('staff are told when the launch number is reached, and pods cannot open before it', async () => {
   const { settings } = await getGuildSettings(db, server.id);
-  for (const person of PEOPLE.slice(1, 5)) await submitForm(person.userId, person);
+  for (const person of PEOPLE.slice(1, 5)) await signUp(stage, person.userId, person);
   const early = await openPods(guild, db, settings, 1);
   assert.deepEqual([early.opened.length, early.waiting, early.needed], [0, 5, 6]);
 
-  await submitForm('u6', PEOPLE[5]);
-  assert.match(lastPost(staff), /6 people have signed up.*\/pilot open-pods/);
+  await signUp(stage, 'u6', PEOPLE[5]);
+  assert.match(lastPost(stage.staff), /6 people have signed up.*\/pilot open-pods/);
 });
 
 test('opening pods seats everyone and shows each member their pod', async () => {
@@ -131,24 +112,26 @@ test('opening pods seats everyone and shows each member their pod', async () => 
   assert.equal(result.waiting, 0);
   assert.deepEqual(await counts(db, server.id), { signedUp: 6, waiting: 0, seated: 6, pods: 2 });
 
-  const room = await roomOf('u1');
-  const card = room.visible.find((post) => post.content.startsWith('**Your pod**'));
+  const room = await podRoomOf(stage, 'u1');
+  const card = podCard(room);
   assert.ok(card?.pinned);
   assert.match(card.content, /\*\*Amber Fox\*\* \(you\) · no notes yet/);
   assert.match(card.content, /\*\*Blue Heron\*\* · no notes yet/);
   assert.doesNotMatch(card.content, /Dusty Owl/, 'the other pod is not shown');
   assert.match(card.content, /up to 1:00/);
+  assert.match(card.content, /front desk/);
   assert.match(lastPost(room), /Your pod is open/);
+  assert.doesNotMatch(allPosts(room), /quiet until your pod opens/, 'the waiting message is cleared');
 });
 
 test('a voice note reaches every pod-mate as a voice note under the pod name, and nobody else', async () => {
-  const mine = await roomOf('u1');
+  const mine = await podRoomOf(stage, 'u1');
   const note = server.message('u1', mine, { voiceSeconds: 20 });
   await handleRoomMessage(note, db);
   assert.equal(note.removed, false, "the sender's own note stays in their room");
 
   for (const mate of ['u2', 'u3']) {
-    const relayed = (await roomOf(mate)).visible.filter((post) => post.via);
+    const relayed = (await podRoomOf(stage, mate)).visible.filter((post) => post.via);
     assert.equal(relayed.length, 1);
     assert.deepEqual(relayed[0]?.via, {
       username: 'Amber Fox',
@@ -156,7 +139,8 @@ test('a voice note reaches every pod-mate as a voice note under the pod name, an
       voiceNote: true,
     });
   }
-  assert.equal((await roomOf('u4')).visible.filter((post) => post.via).length, 0, 'the other pod hears nothing');
+  assert.equal(heard(await podRoomOf(stage, 'u4')), 0, 'the other pod hears nothing');
+  assert.equal(heard(await deskOf(stage, 'u2')), 0, 'notes go to the pod room, never the front desk');
 
   const [logged] = await db.query<{ seconds: number; delivered: number; failed: number }>(
     'select seconds, delivered, failed from notes',
@@ -164,13 +148,12 @@ test('a voice note reaches every pod-mate as a voice note under the pod name, an
   assert.deepEqual(logged, { seconds: 20, delivered: 2, failed: 0 });
 
   // Everyone's pod card now shows when Amber Fox last spoke.
-  const theirCard = (await roomOf('u2')).visible.find((post) => post.content.startsWith('**Your pod**'));
-  assert.match(theirCard?.content ?? '', /\*\*Amber Fox\*\* · last note <t:\d+:R>/);
+  assert.match(podCard(await podRoomOf(stage, 'u2'))?.content ?? '', /\*\*Amber Fox\*\* · last note <t:\d+:R>/);
 });
 
 test('typed messages and over-long notes are removed and never relayed', async () => {
-  const mine = await roomOf('u2');
-  const relayedBefore = (await roomOf('u1')).visible.filter((post) => post.via).length;
+  const mine = await podRoomOf(stage, 'u2');
+  const relayedBefore = heard(await podRoomOf(stage, 'u1'));
 
   const text = server.message('u2', mine);
   await handleRoomMessage(text, db);
@@ -186,12 +169,12 @@ test('typed messages and over-long notes are removed and never relayed', async (
   await handleRoomMessage(staffInRoom, db);
   assert.equal(staffInRoom.removed, false, 'staff looking into a room are left alone');
 
-  assert.equal((await roomOf('u1')).visible.filter((post) => post.via).length, relayedBefore);
+  assert.equal(heard(await podRoomOf(stage, 'u1')), relayedBefore);
 });
 
 test('an emoji reaction on one copy of a note appears on the other copies', async () => {
-  const copyInU2 = (await roomOf('u2')).visible.find((post) => post.via);
-  const copyInU3 = (await roomOf('u3')).visible.find((post) => post.via);
+  const copyInU2 = (await podRoomOf(stage, 'u2')).visible.find((post) => post.via);
+  const copyInU3 = (await podRoomOf(stage, 'u3')).visible.find((post) => post.via);
   assert.ok(copyInU2 && copyInU3);
 
   const client = { user: { id: server.botId }, channels: { fetch: async (id: string) => server.room(id) } };
@@ -205,26 +188,32 @@ test('an emoji reaction on one copy of a note appears on the other copies', asyn
   assert.deepEqual(copyInU2.reactions, [], 'the copy that was reacted to is not reacted to again');
 });
 
-test('when someone leaves the server their seat is freed and their pod no longer lists them', async () => {
+test('when someone leaves the server both their rooms go, and their pod no longer lists them', async () => {
   const leaver = await memberByUser(db, server.id, 'u3');
   const seat = await openSeat(db, leaver?.id ?? 0);
-  const oldRoom = await roomOf('u3');
+  const oldRoom = await podRoomOf(stage, 'u3');
+  const oldDesk = await deskOf(stage, 'u3');
   assert.ok(seat);
 
   await handleLeave(guild, 'u3', db);
-  assert.equal(oldRoom.deleted, true);
-  assert.deepEqual((await podRoster(db, seat.podId)).map((mate) => mate.podName), ['Amber Fox', 'Blue Heron']);
-  const card = (await roomOf('u1')).visible.find((post) => post.content.startsWith('**Your pod**'));
-  assert.doesNotMatch(card?.content ?? '', /Coral Finch/);
+  assert.deepEqual([oldRoom.deleted, oldDesk.deleted], [true, true]);
+  assert.deepEqual((await podRoster(db, seat.podId)).map((mate) => mate.podName).sort(), ['Amber Fox', 'Blue Heron']);
+  assert.doesNotMatch(podCard(await podRoomOf(stage, 'u1'))?.content ?? '', /Coral Finch/);
 
   // A note sent afterwards goes only to the pod-mate who is still there.
-  await handleRoomMessage(server.message('u1', await roomOf('u1'), { voiceSeconds: 5 }), db);
-  assert.equal((await roomOf('u2')).visible.filter((post) => post.via).length, 2);
+  await handleRoomMessage(server.message('u1', await podRoomOf(stage, 'u1'), { voiceSeconds: 5 }), db);
+  assert.equal(heard(await podRoomOf(stage, 'u2')), 2);
 });
 
-test('someone who comes back gets a fresh room and waits for the next pod', async () => {
-  assert.equal(await ensureRoom(server.join('u3'), db), true);
-  const room = await roomOf('u3');
-  assert.match(lastPost(room), /signed up as \*\*Coral Finch\*\*.*waiting list for the next pod/);
-  assert.equal(room.visible.filter((post) => post.via).length, 0, "none of the old pod's notes are in the new room");
+test('someone who comes back gets fresh rooms and waits for the next pod', async () => {
+  await handleJoin(server.join('u3'), db);
+  assert.match(allPosts(await deskOf(stage, 'u3')), /signed up as \*\*Coral Finch\*\*.*waiting list for the next pod/);
+  const room = await podRoomOf(stage, 'u3');
+  assert.match(lastPost(room), /quiet until your pod opens/);
+  assert.equal(heard(room), 0, "none of the old pod's notes are in the new room");
+
+  // Someone who never signed up gets no rooms by joining; they start at the shared channel.
+  const rooms = server.named('your-pod').length;
+  await handleJoin(server.join('newcomer'), db);
+  assert.equal(server.named('your-pod').length, rooms);
 });

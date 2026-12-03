@@ -1,5 +1,6 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, type ButtonInteraction, type Guild } from 'discord.js';
 import { postDueCheckins } from './checkins.js';
+import { endPodCall } from './calls.js';
 import type { Db } from './db/client.js';
 import {
   addBallot,
@@ -21,7 +22,7 @@ import {
   type SeatActivity,
   type Vote,
 } from './db/store.js';
-import { freshRoom } from './members.js';
+import { resetPodRoom } from './members.js';
 import { refreshPodCards } from './podCard.js';
 import { fillOpenSeats } from './pods.js';
 import { fetchRoom } from './rooms.js';
@@ -56,15 +57,15 @@ const NUDGES: readonly (readonly string[])[] = [
 export const VOTE_PREFIX = 'vote:';
 
 async function sendNudge(guild: Guild, db: Db, seat: SeatActivity, level: 1 | 2): Promise<void> {
-  const room = await fetchRoom(guild, seat.roomChannelId);
+  const room = await fetchRoom(guild, seat.deskChannelId);
   const options = NUDGES[level - 1] ?? [];
   const text = options[seat.seatId % options.length];
-  // Nudges go in the member's own room, where only they see them.
+  // Nudges go to the member's front desk, where only they see them.
   if (room && text) await room.send(text);
   await setNudgesSent(db, seat.seatId, level);
 }
 
-/** Ask the rest of the pod, each in their own room, whether a silent member's seat should go to someone new. */
+/** Ask the rest of the pod, each at their own front desk, whether a silent member's seat should go to someone new. */
 async function startVote(guild: Guild, db: Db, seat: SeatActivity, voters: SeatActivity[], now: Date): Promise<void> {
   if (voters.length === 0) return;
   const closesAt = new Date(now.getTime() + VOTE_OPEN_HOURS * HOUR_MS);
@@ -78,7 +79,7 @@ async function startVote(guild: Guild, db: Db, seat: SeatActivity, voters: SeatA
     'The seat changes only if everyone in your pod votes **Replace**. Your vote is private. ' +
     `Voting closes <t:${Math.floor(closesAt.getTime() / 1000)}:R>.`;
   for (const voter of voters) {
-    const room = await fetchRoom(guild, voter.roomChannelId);
+    const room = await fetchRoom(guild, voter.deskChannelId);
     if (!room) continue;
     const posted = await room.send({ content, components: [buttons], allowedMentions: { parse: [] } });
     await addBallot(db, voteId, voter.memberId, { channelId: room.id, messageId: posted.id });
@@ -108,11 +109,13 @@ async function settleVote(guild: Guild, db: Db, vote: Vote, outcome: NonNullable
   if (outcome !== 'replaced') return;
 
   await endSeat(db, target.id, 'voted out');
-  // Their old room held the pod's notes, so they get a fresh one and go back on the waiting list.
-  await freshRoom(
+  // A call in progress ends, so the member who has left the pod cannot stay on it.
+  await endPodCall(guild, db, seat.podId, new Date());
+  // Their old pod room held the pod's notes, so they get a fresh one and go back on the waiting list.
+  await resetPodRoom(
     guild,
     db,
-    target,
+    target.id,
     'Your pod gave your seat to someone new after a week without a voice note. You can join a new pod from the waiting list.',
   );
 

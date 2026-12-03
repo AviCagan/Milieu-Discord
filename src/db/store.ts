@@ -6,7 +6,10 @@ export interface Member {
   id: number;
   guildId: string;
   userId: string;
+  /** Their pod room: where voice notes are sent and heard. */
   roomChannelId: string | null;
+  /** Their front desk: where the bot talks to them alone. */
+  deskChannelId: string | null;
   podName: string | null;
   avatar: number | null;
   gender: Gender | null;
@@ -20,6 +23,7 @@ interface MemberRow extends Row {
   guild_id: string;
   user_id: string;
   room_channel_id: string | null;
+  desk_channel_id: string | null;
   pod_name: string | null;
   avatar: number | null;
   gender: Gender | null;
@@ -33,6 +37,7 @@ const toMember = (row: MemberRow): Member => ({
   guildId: row.guild_id,
   userId: row.user_id,
   roomChannelId: row.room_channel_id,
+  deskChannelId: row.desk_channel_id,
   podName: row.pod_name,
   avatar: row.avatar,
   gender: row.gender,
@@ -45,20 +50,37 @@ const toMember = (row: MemberRow): Member => ({
 
 export interface GuildSettings {
   staffChannelId: string | null;
+  /** The shared channel at the top where people sign up and read the rules. */
+  intakeChannelId: string | null;
+  /** The shared channel that says what the project is. */
+  aboutChannelId: string | null;
   settings: Settings;
   lastDigestOn: string | null;
 }
 
 export async function getGuildSettings(db: Db, guildId: string): Promise<GuildSettings> {
-  const [row] = await db.query<{ staff_channel_id: string | null; overrides: unknown; last_digest_on: string | null }>(
-    'select staff_channel_id, overrides, last_digest_on from guild_settings where guild_id = $1',
-    [guildId],
-  );
+  const [row] = await db.query<{
+    staff_channel_id: string | null;
+    intake_channel_id: string | null;
+    about_channel_id: string | null;
+    overrides: unknown;
+    last_digest_on: string | null;
+  }>('select * from guild_settings where guild_id = $1', [guildId]);
   return {
     staffChannelId: row?.staff_channel_id ?? null,
+    intakeChannelId: row?.intake_channel_id ?? null,
+    aboutChannelId: row?.about_channel_id ?? null,
     settings: mergeSettings(row?.overrides),
     lastDigestOn: row?.last_digest_on ?? null,
   };
+}
+
+export async function setFrontChannels(db: Db, guildId: string, intakeId: string, aboutId: string): Promise<void> {
+  await db.query('update guild_settings set intake_channel_id = $2, about_channel_id = $3 where guild_id = $1', [
+    guildId,
+    intakeId,
+    aboutId,
+  ]);
 }
 
 export async function setStaffChannel(db: Db, guildId: string, channelId: string): Promise<void> {
@@ -116,8 +138,26 @@ export async function memberByUser(db: Db, guildId: string, userId: string): Pro
   return row && toMember(row);
 }
 
+export async function memberByDesk(db: Db, channelId: string): Promise<Member | undefined> {
+  const [row] = await db.query<MemberRow>('select * from members where desk_channel_id = $1', [channelId]);
+  return row && toMember(row);
+}
+
 export async function setRoom(db: Db, memberId: number, channelId: string | null): Promise<void> {
   await db.query('update members set room_channel_id = $2 where id = $1', [memberId, channelId]);
+}
+
+export async function setDesk(db: Db, memberId: number, channelId: string | null): Promise<void> {
+  await db.query('update members set desk_channel_id = $2 where id = $1', [memberId, channelId]);
+}
+
+/** Everyone who has signed up and is still in the server, for putting their rooms back if any are missing. */
+export async function signedUpMembers(db: Db, guildId: string): Promise<Member[]> {
+  const rows = await db.query<MemberRow>(
+    'select * from members where guild_id = $1 and signed_up_at is not null and left_at is null order by id',
+    [guildId],
+  );
+  return rows.map(toMember);
 }
 
 export interface IntakeAnswers {
@@ -157,7 +197,10 @@ export async function setAvatar(db: Db, memberId: number, avatar: number): Promi
 }
 
 export async function markLeft(db: Db, memberId: number): Promise<void> {
-  await db.query('update members set left_at = now(), room_channel_id = null where id = $1', [memberId]);
+  await db.query(
+    'update members set left_at = now(), room_channel_id = null, desk_channel_id = null where id = $1',
+    [memberId],
+  );
 }
 
 /** Signed up, still in the server and not in a pod, earliest sign-up first. */
@@ -246,9 +289,11 @@ export async function endSeat(db: Db, memberId: number, reason: string): Promise
 export interface PodMate {
   seatId: number;
   memberId: number;
+  userId: string;
   podName: string;
   avatar: number;
   roomChannelId: string | null;
+  deskChannelId: string | null;
   cardMessageId: string | null;
   lastNoteAt: Date | null;
   /** Set once the member has gone a week without a note. */
@@ -259,14 +304,17 @@ export async function podRoster(db: Db, podId: number): Promise<PodMate[]> {
   const rows = await db.query<{
     seat_id: number;
     member_id: number;
+    user_id: string;
     pod_name: string;
     avatar: number;
     room_channel_id: string | null;
+    desk_channel_id: string | null;
     card_message_id: string | null;
     last_note_at: Date | string | null;
     inactive: boolean;
   }>(
-    `select s.id as seat_id, m.id as member_id, m.pod_name, m.avatar, m.room_channel_id, s.card_message_id,
+    `select s.id as seat_id, m.id as member_id, m.user_id, m.pod_name, m.avatar, m.room_channel_id,
+       m.desk_channel_id, s.card_message_id,
        s.inactive_since is not null as inactive,
        (select max(n.sent_at) from notes n where n.seat_id = s.id) as last_note_at
      from seats s join members m on m.id = s.member_id
@@ -277,9 +325,11 @@ export async function podRoster(db: Db, podId: number): Promise<PodMate[]> {
   return rows.map((row) => ({
     seatId: row.seat_id,
     memberId: row.member_id,
+    userId: row.user_id,
     podName: row.pod_name,
     avatar: row.avatar,
     roomChannelId: row.room_channel_id,
+    deskChannelId: row.desk_channel_id,
     cardMessageId: row.card_message_id,
     lastNoteAt: row.last_note_at === null ? null : new Date(row.last_note_at),
     inactive: row.inactive,
@@ -467,7 +517,7 @@ export interface SeatActivity {
   podId: number;
   memberId: number;
   podName: string;
-  roomChannelId: string | null;
+  deskChannelId: string | null;
   /** The later of joining the pod and the last note sent in it. */
   lastActiveAt: Date;
   nudgesSent: number;
@@ -483,14 +533,14 @@ export async function seatActivity(db: Db, guildId: string): Promise<SeatActivit
     pod_id: number;
     member_id: number;
     pod_name: string;
-    room_channel_id: string | null;
+    desk_channel_id: string | null;
     last_active_at: Date | string;
     nudges_sent: number;
     inactive: boolean;
     vote_open: boolean;
     last_vote_closes_at: Date | string | null;
   }>(
-    `select s.id as seat_id, s.pod_id, s.member_id, m.pod_name, m.room_channel_id, s.nudges_sent,
+    `select s.id as seat_id, s.pod_id, s.member_id, m.pod_name, m.desk_channel_id, s.nudges_sent,
        s.inactive_since is not null as inactive,
        greatest(s.joined_at, coalesce((select max(n.sent_at) from notes n where n.seat_id = s.id), s.joined_at)) as last_active_at,
        exists (select 1 from votes v where v.seat_id = s.id and v.outcome is null) as vote_open,
@@ -505,7 +555,7 @@ export async function seatActivity(db: Db, guildId: string): Promise<SeatActivit
     podId: row.pod_id,
     memberId: row.member_id,
     podName: row.pod_name,
-    roomChannelId: row.room_channel_id,
+    deskChannelId: row.desk_channel_id,
     lastActiveAt: new Date(row.last_active_at),
     nudgesSent: row.nudges_sent,
     inactive: row.inactive,
@@ -709,17 +759,26 @@ export async function setPromptReach(db: Db, promptId: number, roomsReached: num
   await db.query('update prompts set rooms_reached = $2 where id = $1', [promptId, roomsReached]);
 }
 
-/** The rooms of everyone seated in one pod, or in every open pod. */
-export async function seatedRooms(db: Db, guildId: string, podId: number | null): Promise<string[]> {
-  const rows = await db.query<{ room_channel_id: string }>(
-    `select m.room_channel_id from seats s
+/**
+ * One room for everyone seated in a pod, or in every open pod: their pod rooms, for things
+ * the whole pod hears, or their front desks, for things said to each member alone.
+ */
+export async function seatedRooms(
+  db: Db,
+  guildId: string,
+  podId: number | null,
+  which: 'pod' | 'desk' = 'pod',
+): Promise<string[]> {
+  const column = which === 'pod' ? 'room_channel_id' : 'desk_channel_id';
+  const rows = await db.query<{ channel_id: string }>(
+    `select m.${column} as channel_id from seats s
      join members m on m.id = s.member_id join pods p on p.id = s.pod_id
      where p.guild_id = $1 and p.closed_at is null and s.left_at is null
-       and m.room_channel_id is not null and ($2::int is null or p.id = $2::int)
+       and m.${column} is not null and ($2::int is null or p.id = $2::int)
      order by p.id, s.id`,
     [guildId, podId],
   );
-  return rows.map((row) => row.room_channel_id);
+  return rows.map((row) => row.channel_id);
 }
 
 export async function podExists(db: Db, guildId: string, podId: number): Promise<boolean> {
@@ -846,4 +905,80 @@ export async function closePod(db: Db, guildId: string, podId: number): Promise<
     await tx.query(`update votes set outcome = 'cancelled' where outcome is null and seat_id in (select id from seats where pod_id = $1)`, [podId]);
     return members.map(toMember);
   });
+}
+
+// ---- Calls ----
+
+export interface Call {
+  callId: number;
+  podId: number;
+  channelId: string;
+  closesAt: Date;
+}
+
+interface CallRow extends Row {
+  id: number;
+  pod_id: number;
+  channel_id: string;
+  closes_at: Date | string;
+}
+
+const toCall = (row: CallRow): Call => ({
+  callId: row.id,
+  podId: row.pod_id,
+  channelId: row.channel_id,
+  closesAt: new Date(row.closes_at),
+});
+
+export async function activeCall(db: Db, podId: number): Promise<Call | undefined> {
+  const [row] = await db.query<CallRow>('select * from calls where pod_id = $1 and closed_at is null', [podId]);
+  return row && toCall(row);
+}
+
+/** Record a newly opened call. Returns false if the pod already has one open. */
+export async function recordCall(
+  db: Db,
+  call: { podId: number; requestedBy: number; channelId: string; hours: number; openedAt: Date; closesAt: Date },
+): Promise<boolean> {
+  const rows = await db.query(
+    `insert into calls (pod_id, requested_by, channel_id, hours, opened_at, closes_at)
+     select $1, $2, $3, $4, $5, $6
+     where not exists (select 1 from calls where pod_id = $1 and closed_at is null)
+     returning id`,
+    [call.podId, call.requestedBy, call.channelId, call.hours, call.openedAt, call.closesAt],
+  );
+  return rows.length > 0;
+}
+
+/** Calls whose time is up. */
+export async function dueCalls(db: Db, guildId: string, now: Date): Promise<Call[]> {
+  const rows = await db.query<CallRow>(
+    `select c.* from calls c join pods p on p.id = c.pod_id
+     where p.guild_id = $1 and c.closed_at is null and c.closes_at <= $2 order by c.id`,
+    [guildId, now],
+  );
+  return rows.map(toCall);
+}
+
+/** Mark a call closed. Returns false if it already was, so it is never closed twice. */
+export async function closeCall(db: Db, callId: number, now: Date): Promise<boolean> {
+  const rows = await db.query('update calls set closed_at = $2 where id = $1 and closed_at is null returning id', [
+    callId,
+    now,
+  ]);
+  return rows.length > 0;
+}
+
+// ---- Reports made at the front desk ----
+
+export async function addMemberReport(
+  db: Db,
+  report: { reporterId: number; reportedId: number; podId: number; details: string },
+): Promise<void> {
+  await db.query('insert into member_reports (reporter_id, reported_id, pod_id, details) values ($1, $2, $3, $4)', [
+    report.reporterId,
+    report.reportedId,
+    report.podId,
+    report.details,
+  ]);
 }

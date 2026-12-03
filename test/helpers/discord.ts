@@ -19,9 +19,12 @@ let nextId = 1000;
 const newId = () => String((nextId += 1));
 
 export class FakeRoom {
-  readonly type = ChannelType.GuildText;
   readonly id = newId();
   readonly posts: Posted[] = [];
+  /** The bot, as the room sees it. */
+  get client() {
+    return { user: { id: this.server.botId } };
+  }
   /** Messages people posted here, so the bot can look one up again (a recorded prompt, say). */
   readonly fromPeople = new Map<string, Message>();
   deleted = false;
@@ -32,6 +35,9 @@ export class FakeRoom {
     private readonly server: FakeServer,
     readonly parentId: string | null,
     readonly overwrites: unknown[],
+    readonly name = 'channel',
+    /** A text channel unless told otherwise; a pod call is a voice channel. */
+    readonly type: ChannelType = ChannelType.GuildText,
   ) {}
 
   private post(content: string, via?: Posted['via']): Posted {
@@ -67,7 +73,20 @@ export class FakeRoom {
       this.posts.find((candidate) => candidate.id === id)?.reactions.push(emoji);
     },
     fetch: async (query: string | { limit: number }) => {
-      if (typeof query !== 'string') return this.fromPeople;
+      if (typeof query !== 'string') {
+        const botPosts = this.visible.map((posted): [string, Message] => [
+          posted.id,
+          {
+            id: posted.id,
+            author: { id: this.server.botId },
+            content: posted.content,
+            createdTimestamp: 0,
+            flags: { has: () => false },
+            delete: async () => void (posted.deleted = true),
+          } as unknown as Message,
+        ]);
+        return new Map([...this.fromPeople, ...botPosts]);
+      }
       const found = this.fromPeople.get(query);
       if (!found) throw new Error('Unknown Message');
       return found;
@@ -132,6 +151,13 @@ export class FakeServer {
     return channel;
   }
 
+  /** Every channel of this name that still exists. */
+  named(name: string): FakeRoom[] {
+    return [...this.channels.values()].filter(
+      (channel): channel is FakeRoom => channel instanceof FakeRoom && channel.name === name,
+    );
+  }
+
   get categories(): FakeCategory[] {
     return [...this.channels.values()].filter((channel): channel is FakeCategory => channel instanceof FakeCategory);
   }
@@ -154,7 +180,7 @@ export class FakeServer {
           const channel =
             options.type === ChannelType.GuildCategory
               ? new FakeCategory(server, options.name)
-              : new FakeRoom(server, options.parent ?? null, options.permissionOverwrites);
+              : new FakeRoom(server, options.parent ?? null, options.permissionOverwrites, options.name, options.type);
           server.channels.set(channel.id, channel);
           return channel;
         },

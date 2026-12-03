@@ -18,14 +18,18 @@ import type { Db } from './db/client.js';
 import {
   completeIntake,
   counts,
+  ensureMember,
   getGuildSettings,
-  memberByRoom,
+  memberByDesk,
+  memberByUser,
   saveAnswer,
   setAvatar,
   type Member,
 } from './db/store.js';
+import { canTakePart, ensureRooms } from './members.js';
 import { AVATARS, cleanPodName } from './podNames.js';
 import { fillOpenSeats } from './pods.js';
+import { fetchRoom } from './rooms.js';
 import { AGE_BANDS, GENDERS, type Gender, type Settings } from './settings.js';
 import { notifyStaff } from './staff.js';
 
@@ -39,16 +43,15 @@ const GENDER_LABELS: Record<Gender, string> = { man: 'Man', woman: 'Woman', othe
 // The UK Office for National Statistics loneliness question and its five answers.
 const LONELY_ANSWERS = ['Never', 'Hardly ever', 'Occasionally', 'Some of the time', 'Often or always'] as const;
 
-/** The first message in a new member's room. */
-export function welcomeMessage(): MessageCreateOptions {
+/** The sign-up message at the top of the shared rules-and-intake channel. */
+export function intakeMessage(): MessageCreateOptions {
   return {
     content: [
-      '**Welcome.** This is your private room. Only you and the bot can see it.',
-      '',
-      'You will be placed in a small pod of people who talk only by voice note. ' +
+      '**Join a pod.** A pod is a small group that talks only by voice note. ' +
         'Your pod never sees your Discord profile, only the pod name you choose.',
       '',
-      'Press **Get started** to answer five quick questions.',
+      'Press **Get started** to answer five quick questions. Two private rooms then appear below: ' +
+        'your pod room, and a front desk that is just you and the bot.',
     ].join('\n'),
     components: [
       new ActionRowBuilder<ButtonBuilder>().addComponents(
@@ -56,14 +59,6 @@ export function welcomeMessage(): MessageCreateOptions {
       ),
     ],
   };
-}
-
-export function waitingMessage(member: Member, settings: Settings, signedUp: number): string {
-  const progress =
-    signedUp < settings.podsOpenAt
-      ? `Pods open once ${settings.podsOpenAt} people have signed up. So far there are ${signedUp}.`
-      : 'You are on the waiting list for the next pod.';
-  return `You are signed up as **${member.podName}**. ${progress} A message will appear here when your pod is ready.`;
 }
 
 function intakeModal(settings: Settings): ModalBuilder {
@@ -118,23 +113,27 @@ function intakeModal(settings: Settings): ModalBuilder {
     );
 }
 
-/** The room's own member, or undefined if someone else (such as staff) pressed the control. */
-async function roomOwner(db: Db, channelId: string | null, userId: string): Promise<Member | undefined> {
-  if (!channelId) return undefined;
-  const member = await memberByRoom(db, channelId);
-  return member?.userId === userId ? member : undefined;
-}
+const roomLinks = (member: Member) => `Your pod room is <#${member.roomChannelId}> and your front desk is <#${member.deskChannelId}>.`;
 
-const NOT_YOUR_ROOM = { content: 'Only the member this room belongs to can do that.', flags: MessageFlags.Ephemeral } as const;
+const STAFF_CANNOT_JOIN = {
+  content:
+    'Staff accounts cannot join a pod, because an administrator can see every room. Use a second, ordinary account to take part.',
+  flags: MessageFlags.Ephemeral,
+} as const;
 
+/** "Get started" was pressed in the shared channel. Everything said back is visible only to that person. */
 export async function handleIntakeStart(interaction: ButtonInteraction<'cached'>, db: Db): Promise<void> {
-  const member = await roomOwner(db, interaction.channelId, interaction.user.id);
-  if (!member) {
-    await interaction.reply(NOT_YOUR_ROOM);
+  if (!canTakePart(interaction.member)) {
+    await interaction.reply(STAFF_CANNOT_JOIN);
     return;
   }
-  if (member.signedUp) {
-    await interaction.reply({ content: `You are already signed up as **${member.podName}**.`, flags: MessageFlags.Ephemeral });
+  const member = await memberByUser(db, interaction.guildId, interaction.user.id);
+  if (member?.signedUp) {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    // Their rooms are put back first, in case one has gone missing.
+    await ensureRooms(interaction.guild, db, member);
+    const current = await memberByUser(db, interaction.guildId, interaction.user.id);
+    await interaction.editReply(`You are already signed up as **${member.podName}**. ${current ? roomLinks(current) : ''}`);
     return;
   }
   const { settings } = await getGuildSettings(db, interaction.guildId);
@@ -142,14 +141,15 @@ export async function handleIntakeStart(interaction: ButtonInteraction<'cached'>
 }
 
 export async function handleIntakeForm(interaction: ModalSubmitInteraction<'cached'>, db: Db): Promise<void> {
-  const member = await roomOwner(db, interaction.channelId, interaction.user.id);
-  if (!member) {
-    await interaction.reply(NOT_YOUR_ROOM);
+  if (!canTakePart(interaction.member)) {
+    await interaction.reply(STAFF_CANNOT_JOIN);
     return;
   }
-  const { settings } = await getGuildSettings(db, interaction.guildId);
-  const retry = (problem: string) =>
-    interaction.reply({ content: `${problem} Press **Get started** to try again.`, flags: MessageFlags.Ephemeral });
+  // Making two rooms takes longer than Discord waits for an answer, so acknowledge first.
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const { guild } = interaction;
+  const { settings } = await getGuildSettings(db, guild.id);
+  const retry = (problem: string) => interaction.editReply(`${problem} Press **Get started** to try again.`);
 
   const { fields } = interaction;
   if (!fields.getCheckbox('adult')) {
@@ -170,9 +170,14 @@ export async function handleIntakeForm(interaction: ModalSubmitInteraction<'cach
     return;
   }
 
-  const saved = await completeIntake(db, member, {
+  const record = await ensureMember(db, guild.id, interaction.user.id);
+  if (record.signedUp) {
+    await interaction.editReply(`You are already signed up as **${record.podName}**.`);
+    return;
+  }
+  const saved = await completeIntake(db, record, {
     podName: name.podName,
-    avatar: member.id % AVATARS.length,
+    avatar: record.id % AVATARS.length,
     gender,
     ageBand,
     interests,
@@ -182,16 +187,15 @@ export async function handleIntakeForm(interaction: ModalSubmitInteraction<'cach
     return;
   }
 
-  const totals = await counts(db, interaction.guildId);
-  const confirmation = {
-    content: waitingMessage({ ...member, podName: name.podName }, settings, totals.signedUp),
-    components: [],
-  };
-  // Replace the welcome message, so the Get started button is gone once it has been used.
-  if (interaction.isFromMessage()) await interaction.update(confirmation);
-  else await interaction.reply(confirmation);
+  const signedUp = await memberByUser(db, guild.id, interaction.user.id);
+  if (!signedUp) throw new Error('The sign-up was saved but could not be read back.');
+  await ensureRooms(guild, db, signedUp);
+  const member = (await memberByUser(db, guild.id, interaction.user.id)) ?? signedUp;
+  await interaction.editReply(`You are in as **${name.podName}**. ${roomLinks(member)}`);
 
-  await interaction.followUp({
+  // The last two questions wait at the front desk, where they stay until answered.
+  const desk = await fetchRoom(guild, member.deskChannelId);
+  await desk?.send({
     content: 'Pick the colour your pod sees beside your name.',
     components: [
       new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
@@ -202,7 +206,7 @@ export async function handleIntakeForm(interaction: ModalSubmitInteraction<'cach
       ),
     ],
   });
-  await interaction.followUp({
+  await desk?.send({
     content: 'One question before your pod opens: **How often do you feel lonely?** Your answer is private.',
     components: [
       new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
@@ -214,11 +218,12 @@ export async function handleIntakeForm(interaction: ModalSubmitInteraction<'cach
     ],
   });
 
-  await notifyStaff(interaction.guild, db, `Sign-up ${totals.signedUp}: **${name.podName}**.`);
+  const totals = await counts(db, guild.id);
+  await notifyStaff(guild, db, `Sign-up ${totals.signedUp}: **${name.podName}**.`);
   if (totals.pods === 0) {
     if (totals.signedUp === settings.podsOpenAt) {
       await notifyStaff(
-        interaction.guild,
+        guild,
         db,
         `**${settings.podsOpenAt} people have signed up.** Run \`/pilot open-pods\` when you are ready to match them.`,
       );
@@ -226,22 +231,25 @@ export async function handleIntakeForm(interaction: ModalSubmitInteraction<'cach
     return;
   }
   // Pods are already running: a free seat is offered first, and a full pod's worth of people waiting is flagged.
-  await fillOpenSeats(interaction.guild, db, settings);
-  const { waiting } = await counts(db, interaction.guildId);
+  await fillOpenSeats(guild, db, settings);
+  const { waiting } = await counts(db, guild.id);
   if (waiting === settings.podSize) {
-    await notifyStaff(
-      interaction.guild,
-      db,
-      `**${waiting} people are waiting**, enough for a new pod. Run \`/pilot open-pods\` to open it.`,
-    );
+    await notifyStaff(guild, db, `**${waiting} people are waiting**, enough for a new pod. Run \`/pilot open-pods\` to open it.`);
   }
 }
 
+const NOT_YOUR_DESK = { content: 'Only the member this front desk belongs to can do that.', flags: MessageFlags.Ephemeral } as const;
+
+async function deskMember(db: Db, channelId: string | null, userId: string): Promise<Member | undefined> {
+  const member = channelId ? await memberByDesk(db, channelId) : undefined;
+  return member?.userId === userId ? member : undefined;
+}
+
 export async function handleAvatarPick(interaction: StringSelectMenuInteraction<'cached'>, db: Db): Promise<void> {
-  const member = await roomOwner(db, interaction.channelId, interaction.user.id);
+  const member = await deskMember(db, interaction.channelId, interaction.user.id);
   const avatar = Number(interaction.values[0]);
   if (!member || !AVATARS[avatar]) {
-    await interaction.reply(NOT_YOUR_ROOM);
+    await interaction.reply(NOT_YOUR_DESK);
     return;
   }
   await setAvatar(db, member.id, avatar);
@@ -249,10 +257,10 @@ export async function handleAvatarPick(interaction: StringSelectMenuInteraction<
 }
 
 export async function handleBaselineAnswer(interaction: StringSelectMenuInteraction<'cached'>, db: Db): Promise<void> {
-  const member = await roomOwner(db, interaction.channelId, interaction.user.id);
+  const member = await deskMember(db, interaction.channelId, interaction.user.id);
   const value = Number(interaction.values[0]);
   if (!member || !Number.isInteger(value) || value < 1 || value > LONELY_ANSWERS.length) {
-    await interaction.reply(NOT_YOUR_ROOM);
+    await interaction.reply(NOT_YOUR_DESK);
     return;
   }
   // Scored 1 (never) to 5 (often or always).

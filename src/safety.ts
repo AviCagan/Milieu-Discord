@@ -28,7 +28,7 @@ export async function handleSafetyReaction(
   // Only a member reacting in their own room to someone else's note counts.
   if (!reporter || reporter.userId !== user.id || !note || note.senderId === reporter.id) return true;
 
-  const room = await fetchRoom(guild, channelId);
+  const desk = await fetchRoom(guild, reporter.deskChannelId);
   const link = `https://discord.com/channels/${guild.id}/${channelId}/${reaction.message.id}`;
   if (emoji === REPORT_EMOJI) {
     await addReport(db, note.noteId, reporter.id);
@@ -37,14 +37,14 @@ export async function handleSafetyReaction(
       db,
       `**Report** in pod ${note.podId}: **${reporter.podName}** flagged a note from **${note.senderPodName}**. Listen: ${link}`,
     );
-    await room?.send('Thank you. Staff have been told and will listen to that note.');
+    await desk?.send('Thank you. Staff have been told and will listen to the note you flagged.');
     return true;
   }
 
   if (await addBlock(db, reporter.id, note.senderId)) {
     await notifyStaff(guild, db, `**Block** in pod ${note.podId}: **${reporter.podName}** blocked **${note.senderPodName}**. Latest note: ${link}`);
   }
-  await room?.send(
+  await desk?.send(
     `You will no longer hear **${note.senderPodName}**, and they will no longer hear you. Staff have been told in case you need more help.`,
   );
   return true;

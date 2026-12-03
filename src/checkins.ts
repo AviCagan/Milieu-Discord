@@ -11,7 +11,7 @@ import {
   type ModalSubmitInteraction,
 } from 'discord.js';
 import type { Db } from './db/client.js';
-import { memberByRoom, openSeat, podsDueCheckin, saveAnswer, seatedRooms, setCheckinWeek } from './db/store.js';
+import { memberByDesk, openSeat, podsDueCheckin, saveAnswer, seatedRooms, setCheckinWeek } from './db/store.js';
 import { fetchRoom } from './rooms.js';
 
 export const CHECKIN_PREFIX = 'checkin:';
@@ -95,11 +95,11 @@ function startButton(customId: string, label: string) {
   );
 }
 
-/** Post this week's check-in in the rooms of every pod that has entered a new week. */
+/** Post this week's check-in at the front desk of everyone in a pod that has entered a new week. */
 export async function postDueCheckins(guild: Guild, db: Db, now: Date): Promise<void> {
   for (const { podId, week } of await podsDueCheckin(db, guild.id, now)) {
     await setCheckinWeek(db, podId, week);
-    for (const roomId of await seatedRooms(db, guild.id, podId)) {
+    for (const roomId of await seatedRooms(db, guild.id, podId, 'desk')) {
       const room = await fetchRoom(guild, roomId);
       await room
         ?.send({
@@ -111,10 +111,10 @@ export async function postDueCheckins(guild: Guild, db: Db, now: Date): Promise<
   }
 }
 
-/** Post the exit survey in every seated member's room. Returns how many rooms it reached. */
+/** Post the exit survey at every seated member's front desk. Returns how many people it reached. */
 export async function postExitSurvey(guild: Guild, db: Db): Promise<number> {
   let reached = 0;
-  for (const roomId of await seatedRooms(db, guild.id, null)) {
+  for (const roomId of await seatedRooms(db, guild.id, null, 'desk')) {
     const room = await fetchRoom(guild, roomId);
     if (!room) continue;
     await room.send({
@@ -126,10 +126,10 @@ export async function postExitSurvey(guild: Guild, db: Db): Promise<number> {
   return reached;
 }
 
-const NOT_YOURS = { content: 'Only the member this room belongs to can do that.', flags: MessageFlags.Ephemeral } as const;
+const NOT_YOURS = { content: 'Only the member this front desk belongs to can do that.', flags: MessageFlags.Ephemeral } as const;
 
 async function ownerAndPod(db: Db, channelId: string | null, userId: string) {
-  const member = channelId ? await memberByRoom(db, channelId) : undefined;
+  const member = channelId ? await memberByDesk(db, channelId) : undefined;
   if (member?.userId !== userId) return undefined;
   return { member, seat: await openSeat(db, member.id) };
 }

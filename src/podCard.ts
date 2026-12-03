@@ -1,9 +1,23 @@
-import type { Guild } from 'discord.js';
+import type { Guild, TextChannel } from 'discord.js';
 import type { Db } from './db/client.js';
 import { podRoster, setCardMessage, type PodMate } from './db/store.js';
 import { fetchRoom } from './rooms.js';
 import { BLOCK_EMOJI, REPORT_EMOJI } from './safety.js';
 import { formatDuration } from './voice.js';
+
+/** What a pod room says before its member has a pod. */
+export const POD_ROOM_PLACEHOLDER =
+  'This is your pod room. It is quiet until your pod opens; then your pod-mates’ voice notes appear here, and you record yours here.';
+
+/** Take the "not open yet" message out of a room, now that it is no longer true. */
+async function clearPlaceholder(room: TextChannel): Promise<void> {
+  const recent = await room.messages.fetch({ limit: 20 }).catch(() => null);
+  for (const message of recent?.values() ?? []) {
+    if (message.author.id === room.client.user.id && message.content === POD_ROOM_PLACEHOLDER) {
+      await message.delete().catch(() => undefined);
+    }
+  }
+}
 
 /** The pinned message that shows a member who is in their pod and when each last spoke. */
 export function renderPodCard(roster: PodMate[], viewerMemberId: number, noteCapSeconds: number): string {
@@ -20,6 +34,7 @@ export function renderPodCard(roster: PodMate[], viewerMemberId: number, noteCap
     `Hold the microphone button to record a voice note of up to ${formatDuration(noteCapSeconds)}. ` +
       'Everyone above hears it, and you hear theirs here. Typed messages are removed.',
     `React to a note with ${REPORT_EMOJI} to report it to staff, or ${BLOCK_EMOJI} to stop hearing that person. Nobody in your pod sees either.`,
+    'To request a pod call or report a member, use your front desk.',
   ].join('\n');
 }
 
@@ -36,6 +51,7 @@ export async function refreshPodCards(guild: Guild, db: Db, podId: number, noteC
         const edited = await room.messages.edit(mate.cardMessageId, card).catch(() => null);
         if (edited) return;
       }
+      await clearPlaceholder(room);
       const posted = await room.send(card);
       // Pinning is a nicety; the card still works if Discord refuses it.
       await posted.pin().catch(() => undefined);

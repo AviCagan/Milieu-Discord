@@ -1,4 +1,5 @@
 import { Client, Events, GatewayIntentBits, MessageFlags, Partials, type Guild, type Interaction } from 'discord.js';
+import { CALL_HOURS_PREFIX, closeDueCalls, handleCallHours, handleCallRequest } from './calls.js';
 import {
   CHECKIN_FORM_PREFIX,
   CHECKIN_PREFIX,
@@ -9,6 +10,7 @@ import {
 } from './checkins.js';
 import { handlePilot, pilotCommand } from './commands.js';
 import { loadConfig } from './config.js';
+import { DESK_CALL, DESK_REPORT, DESK_REPORT_FORM, handleReportForm, handleReportStart } from './desk.js';
 import { connect } from './db/client.js';
 import { migrate } from './db/schema.js';
 import { counts, getGuildSettings, guildsWithStaffChannel, setLastDigestOn } from './db/store.js';
@@ -23,7 +25,7 @@ import {
   handleIntakeStart,
 } from './intake.js';
 import { VOTE_PREFIX, handleVoteButton, runHabitSweep } from './habit.js';
-import { ensureRoom, handleLeave, syncRooms } from './members.js';
+import { handleJoin, handleLeave, syncRooms } from './members.js';
 import { sendDuePrompts } from './prompts.js';
 import { handleRoomMessage, mirrorReaction } from './relay.js';
 import { handleSafetyReaction } from './safety.js';
@@ -67,6 +69,14 @@ async function routeInteraction(interaction: Interaction): Promise<void> {
     await handleIntakeStart(interaction, db);
   } else if (interaction.isButton() && interaction.customId.startsWith(VOTE_PREFIX)) {
     await handleVoteButton(interaction, db);
+  } else if (interaction.isButton() && interaction.customId === DESK_CALL) {
+    await handleCallRequest(interaction, db);
+  } else if (interaction.isButton() && interaction.customId.startsWith(CALL_HOURS_PREFIX)) {
+    await handleCallHours(interaction, db, new Date());
+  } else if (interaction.isButton() && interaction.customId === DESK_REPORT) {
+    await handleReportStart(interaction, db);
+  } else if (interaction.isModalSubmit() && interaction.customId === DESK_REPORT_FORM) {
+    await handleReportForm(interaction, db);
   } else if (interaction.isButton() && (interaction.customId.startsWith(CHECKIN_PREFIX) || interaction.customId === EXIT_START)) {
     await handleSurveyStart(interaction, db);
   } else if (
@@ -103,7 +113,7 @@ const SWEEP_EVERY_TICKS = 10;
 const DIGEST_EVERY_TICKS = 5;
 let ticks = 0;
 
-/** The once-a-minute heartbeat: send due prompts, and at longer intervals check on quiet members and the digest. */
+/** The once-a-minute heartbeat: send due prompts, close finished calls, and at longer intervals check on quiet members and the digest. */
 async function tick(): Promise<void> {
   ticks += 1;
   const now = new Date();
@@ -111,6 +121,7 @@ async function tick(): Promise<void> {
     const guild = client.guilds.cache.get(guildId);
     if (!guild) continue;
     guarded(`send prompts in ${guild.name}`, () => sendDuePrompts(guild, db, now));
+    guarded(`close finished calls in ${guild.name}`, () => closeDueCalls(guild, db, now));
     if (ticks % SWEEP_EVERY_TICKS === 0) guarded(`check quiet members in ${guild.name}`, () => runHabitSweep(guild, db, now));
   }
   if (ticks % DIGEST_EVERY_TICKS === 0) await postDueDigests(now);
@@ -120,7 +131,7 @@ client.once(Events.ClientReady, (ready) => {
   console.log(`Ready as ${ready.user.tag} in ${ready.guilds.cache.size} server(s).`);
   for (const guild of ready.guilds.cache.values()) {
     guarded(`register commands in ${guild.name}`, () => registerCommands(guild));
-    // Catch up on anyone who joined while the bot was offline.
+    // Put back any member rooms that went missing while the bot was offline.
     guarded(`sync rooms in ${guild.name}`, async () => {
       if (await isSetUp(guild.id)) await syncRooms(guild, db);
     });
@@ -131,8 +142,8 @@ client.once(Events.ClientReady, (ready) => {
 client.on(Events.GuildCreate, (guild) => guarded('register commands', () => registerCommands(guild)));
 
 client.on(Events.GuildMemberAdd, (member) =>
-  guarded('set up a new member', async () => {
-    if (await isSetUp(member.guild.id)) await ensureRoom(member, db);
+  guarded('welcome back a returning member', async () => {
+    if (await isSetUp(member.guild.id)) await handleJoin(member, db);
   }),
 );
 
