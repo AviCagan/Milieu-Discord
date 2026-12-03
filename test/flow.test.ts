@@ -53,25 +53,18 @@ test('setup makes the two shared channels, with sign-up at the top, and no priva
   assert.equal(server.named('waiting-room').length, 0);
 });
 
-test('the sign-up form refuses an unticked 18+ box, a taken nickname and staff accounts', async () => {
+test('the sign-up form refuses an unticked 18+ box and staff accounts, and a taken nickname cannot be picked', async () => {
   assert.match(await signUp(stage, 'u1', { nickname: 'Amber Fox', gender: 'woman', adult: false }), /18 or older/);
   assert.equal((await memberByUser(db, server.id, 'u1'))?.signedUp ?? false, false);
   assert.equal(server.named('waiting-room').length, 0, 'no rooms are made for a refused sign-up');
 
   assert.match(await signUp(stage, 'admin', { nickname: 'The Boss', gender: 'man' }), /Staff accounts cannot join/);
 
-  await signUp(stage, 'u1', { nickname: 'Amber Fox', gender: 'woman' });
-  assert.match(await signUp(stage, 'u2', { nickname: 'amber fox', gender: 'woman' }), /already has the nickname/);
-});
-
-test('the sign-up form refuses an offensive nickname, and one that gives away the Discord account', async () => {
-  const rooms = server.named('waiting-room').length;
-  assert.match(await signUp(stage, 'u2', { nickname: 'Sh1t Head', gender: 'woman' }), /not allowed here.*Get started/s);
-  const own = { gender: 'woman', discordName: 'blue_heron_22' } as const;
-  assert.match(await signUp(stage, 'u2', { ...own, nickname: 'BlueHeron' }), /not your Discord name.*Get started/s);
-  assert.match(await signUp(stage, 'u2', { ...own, nickname: 'Heron' }), /not your Discord name/);
+  assert.match(await signUp(stage, 'u1', { nickname: 'Amber Fox', gender: 'woman' }), /You are in as \*\*Amber Fox\*\*/);
+  // If someone else gets a name first, whatever its capitals, the person is given other names to choose from.
+  assert.match(await signUp(stage, 'u2', { nickname: 'amber fox', gender: 'woman' }), /\*\*amber fox\*\* has just been taken\.\n\*\*Last step: pick your nickname/);
   assert.equal((await memberByUser(db, server.id, 'u2'))?.signedUp ?? false, false);
-  assert.equal(server.named('waiting-room').length, rooms, 'no rooms are made for a refused sign-up');
+  assert.equal(server.named('waiting-room').length, 1);
 });
 
 test('signing up gives a waiting room above a front desk, with the last questions waiting at the desk', async () => {

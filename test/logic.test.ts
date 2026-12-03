@@ -12,7 +12,7 @@ import type { Member } from '../src/db/store.js';
 import { renderPodCard } from '../src/podCard.js';
 import { comfyNames, podChannelName, podTitle } from '../src/podNames.js';
 import { seeded } from '../src/random.js';
-import { avatarUrl, cleanNickname } from '../src/nicknames.js';
+import { ALL_NICKNAMES, avatarUrl, cleanNickname, pickOffers } from '../src/nicknames.js';
 import { DEFAULT_SETTINGS, mergeSettings, numberSettingProblem, parseInterests } from '../src/settings.js';
 import { renderDigest, splitMessage } from '../src/staff.js';
 import { combinedRecipe } from '../src/matching.js';
@@ -282,4 +282,30 @@ test("a nickname must not be the person's Discord name, a piece of it, or a word
   // A very short Discord name does not rule out every word that happens to contain it.
   assert.deepEqual(cleanNickname('Coral Finch', ['al', '42']), { nickname: 'Coral Finch' });
   assert.deepEqual(cleanNickname('Quiet Maple'), { nickname: 'Quiet Maple' });
+});
+
+test('every nickname the bot can offer is distinct and passes the same checks as a typed one', () => {
+  assert.ok(ALL_NICKNAMES.length >= 3000);
+  assert.equal(new Set(ALL_NICKNAMES.map((name) => name.toLowerCase())).size, ALL_NICKNAMES.length);
+  for (const name of ALL_NICKNAMES) assert.deepEqual(cleanNickname(name), { nickname: name }, name);
+});
+
+test('the nicknames offered leave out any that are taken or that lead back to the Discord account', () => {
+  const five = pickOffers([], [], seeded(3));
+  assert.equal(five.length, 5);
+  assert.equal(new Set(five).size, 5);
+  assert.deepEqual(pickOffers([], [], seeded(3)), five);
+  assert.notDeepEqual(pickOffers([], [], seeded(4)), five);
+
+  // Taken names are left out whatever their capitals.
+  const rest = pickOffers(five.map((name) => name.toUpperCase()), [], seeded(3), ALL_NICKNAMES.length);
+  assert.equal(rest.length, ALL_NICKNAMES.length - 5);
+  assert.ok(five.every((name) => !rest.includes(name)));
+
+  // Someone called amber_fox is never offered a name with either word in it.
+  const forAmber = pickOffers([], ['amber_fox'], seeded(3), ALL_NICKNAMES.length);
+  assert.ok(forAmber.length > 2000);
+  assert.ok(forAmber.every((name) => !/Amber|Fox/.test(name)));
+  // When the names run out, fewer come back.
+  assert.equal(pickOffers(ALL_NICKNAMES.slice(3), [], seeded(1)).length, 3);
 });

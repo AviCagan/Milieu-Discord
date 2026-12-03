@@ -6,6 +6,7 @@ import {
   type OverwriteResolvable,
   type TextChannel,
 } from 'discord.js';
+import { serialQueue } from './queue.js';
 import {
   BOT_ROOM_ALLOW,
   MEMBER_ALLOW,
@@ -30,16 +31,7 @@ const CHANNELS_PER_CATEGORY = 50;
 
 // Channels are created one at a time per server, so two people signing up together
 // cannot both take the last free slots in a category.
-const queues = new Map<string, Promise<unknown>>();
-
-function inTurn<T>(guildId: string, task: () => Promise<T>): Promise<T> {
-  const run = (queues.get(guildId) ?? Promise.resolve()).then(task, task);
-  queues.set(
-    guildId,
-    run.catch(() => undefined),
-  );
-  return run;
-}
+const inTurn = serialQueue();
 
 function hiddenExceptBot(guild: Guild): OverwriteResolvable[] {
   return [

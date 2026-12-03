@@ -2,21 +2,13 @@ import type { Guild } from 'discord.js';
 import type { Db } from './db/client.js';
 import { getGuildSettings } from './db/store.js';
 import { combineShortPods, describeOpened, fillOpenSeats, openPods } from './pods.js';
+import { serialQueue } from './queue.js';
 import { notifyStaff } from './staff.js';
 import { refreshWaitingRooms } from './waiting.js';
 
 // Seats are handed out one change at a time in each server, so two sign-ups that arrive
 // together cannot both be given the same free seat.
-const queues = new Map<string, Promise<unknown>>();
-
-export function oneAtATime<T>(guildId: string, task: () => Promise<T>): Promise<T> {
-  const run = (queues.get(guildId) ?? Promise.resolve()).then(task, task);
-  queues.set(
-    guildId,
-    run.catch(() => undefined),
-  );
-  return run;
-}
+export const oneAtATime = serialQueue();
 
 /**
  * Put everyone where they belong after anything changes who is seated or waiting.

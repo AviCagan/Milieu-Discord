@@ -17,11 +17,15 @@ import {
   BASELINE_LONELY,
   INTAKE_AVATAR,
   INTAKE_FORM,
+  INTAKE_NICK_PREFIX,
+  INTAKE_NICK_REFRESH,
   INTAKE_START,
   handleAvatarPick,
   handleBaselineAnswer,
   handleIntakeForm,
   handleIntakeStart,
+  handleNicknamePick,
+  handleNicknameRefresh,
 } from './intake.js';
 import { handleBack, runHabitSweep } from './habit.js';
 import { handleJoin, handleLeave, syncRooms } from './members.js';
@@ -80,6 +84,10 @@ async function routeInteraction(interaction: Interaction): Promise<void> {
     await handleHelp(interaction);
   } else if (interaction.isButton() && interaction.customId === INTAKE_START) {
     await handleIntakeStart(interaction, db);
+  } else if (interaction.isButton() && interaction.customId === INTAKE_NICK_REFRESH) {
+    await handleNicknameRefresh(interaction, db);
+  } else if (interaction.isButton() && interaction.customId.startsWith(INTAKE_NICK_PREFIX)) {
+    await handleNicknamePick(interaction, db);
   } else if (interaction.isButton() && interaction.customId === BACK_BUTTON) {
     await handleBack(interaction, db);
   } else if (interaction.isButton() && interaction.customId === DESK_REPORT) {

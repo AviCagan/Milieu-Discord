@@ -242,6 +242,14 @@ const MIGRATIONS: { name: string; statements: string[] }[] = [
       `create unique index answers_one_per_pod on answers (member_id, survey, period, question, (coalesce(pod_id, 0)))`,
     ],
   },
+  {
+    name: '009_nickname_offers',
+    statements: [
+      // The nicknames a person has been offered while signing up: a list of rounds, the last
+      // being the one on screen. Names in it are kept back from everyone else until they choose.
+      `alter table members add column nickname_offers jsonb`,
+    ],
+  },
 ];
 
 export async function migrate(db: Db): Promise<string[]> {

@@ -22,6 +22,11 @@ export interface Member {
   inactive: boolean;
   /** Removed from the pilot by staff. */
   removed: boolean;
+  /**
+   * The nicknames offered to them while they sign up, one list per round. The last is the one
+   * they are choosing from; it is empty once they have signed up.
+   */
+  nicknameOffers: string[][];
 }
 
 interface MemberRow extends Row {
@@ -39,6 +44,7 @@ interface MemberRow extends Row {
   signed_up_at: Date | null;
   inactive_since: Date | null;
   removed_at: Date | null;
+  nickname_offers: unknown;
 }
 
 const toMember = (row: MemberRow): Member => ({
@@ -56,6 +62,9 @@ const toMember = (row: MemberRow): Member => ({
   signedUp: row.signed_up_at !== null,
   inactive: row.inactive_since !== null,
   removed: row.removed_at !== null,
+  nicknameOffers: Array.isArray(row.nickname_offers)
+    ? row.nickname_offers.filter((round): round is string[] => Array.isArray(round) && round.every((name) => typeof name === 'string'))
+    : [],
 });
 
 // ---- Settings ----
@@ -215,12 +224,43 @@ export interface IntakeAnswers {
   interests: string[];
 }
 
-/** Save the sign-up form. Returns false if another member already has that nickname. */
+/** Keep the answers from the sign-up form while the person chooses a nickname. They are not signed up yet. */
+export async function saveIntakeForm(
+  db: Db,
+  memberId: number,
+  form: { gender: Gender; ageBand: number; interests: string[] },
+): Promise<void> {
+  await db.query('update members set gender = $2, age_band = $3, interests = $4::jsonb, adult_confirmed_at = now() where id = $1', [
+    memberId,
+    form.gender,
+    form.ageBand,
+    JSON.stringify(form.interests),
+  ]);
+}
+
+/** Every nickname in this server that someone has, or that is on offer to someone still choosing. */
+export async function unavailableNicknames(db: Db, guildId: string): Promise<string[]> {
+  const rows = await db.query<{ name: string }>(
+    `select nickname as name from members where guild_id = $1 and nickname is not null
+     union
+     select jsonb_array_elements_text(round) as name
+     from members, jsonb_array_elements(nickname_offers) as round
+     where guild_id = $1 and jsonb_typeof(nickname_offers) = 'array'`,
+    [guildId],
+  );
+  return rows.map((row) => row.name);
+}
+
+export async function setNicknameOffers(db: Db, memberId: number, rounds: string[][]): Promise<void> {
+  await db.query('update members set nickname_offers = $2::jsonb where id = $1', [memberId, JSON.stringify(rounds)]);
+}
+
+/** Finish signing up. Returns false if another member already has that nickname. */
 export async function completeIntake(db: Db, member: Member, answers: IntakeAnswers): Promise<boolean> {
   const rows = await db.query(
     `update members set
        nickname = $3, avatar = $4, gender = $5, age_band = $6, interests = $7::jsonb,
-       adult_confirmed_at = now(), signed_up_at = now()
+       adult_confirmed_at = now(), signed_up_at = now(), nickname_offers = null
      where id = $1 and not exists (
        select 1 from members other
        where other.guild_id = $2 and lower(other.nickname) = lower($3) and other.id <> $1
@@ -1163,7 +1203,7 @@ export async function eraseMember(db: Db, memberId: number): Promise<void> {
       `update members set
          user_id = 'erased-' || id, nickname = null, avatar = null, gender = null, age_band = null, interests = null,
          adult_confirmed_at = null, room_channel_id = null, desk_channel_id = null, waiting_message_id = null,
-         inactive_since = null, left_at = coalesce(left_at, now())
+         inactive_since = null, nickname_offers = null, left_at = coalesce(left_at, now())
        where id = $1`,
       [memberId],
     );

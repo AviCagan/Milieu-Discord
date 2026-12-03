@@ -1,9 +1,16 @@
 import type { ButtonInteraction, ModalSubmitInteraction } from 'discord.js';
 import type { Db } from '../../src/db/client.js';
-import { memberByUser, saveSettings, setFrontChannels, setReportsChannel, setStaffChannel } from '../../src/db/store.js';
-import { handleIntakeForm, intakeMessage } from '../../src/intake.js';
+import {
+  memberByUser,
+  saveSettings,
+  setFrontChannels,
+  setNicknameOffers,
+  setReportsChannel,
+  setStaffChannel,
+} from '../../src/db/store.js';
+import { INTAKE_NICK_PREFIX, handleIntakeForm, handleNicknamePick, intakeMessage } from '../../src/intake.js';
 import { createFrontChannels, createStaffChannel } from '../../src/rooms.js';
-import type { FakeRoom, FakeServer } from './discord.js';
+import { buttonLabels, type FakeRoom, type FakeServer } from './discord.js';
 
 /** What the three story tests share: a server that has been set up, and people signing up in it. */
 
@@ -39,6 +46,7 @@ export async function setUp(server: FakeServer, db: Db, settings: { podSize: num
 }
 
 export interface Form {
+  /** The nickname this person ends up with. The bot offers random ones, so the test puts this one on offer. */
   nickname: string;
   gender: 'man' | 'woman' | 'other';
   adult?: boolean;
@@ -46,11 +54,25 @@ export interface Form {
   discordName?: string;
 }
 
-/** Fill in and submit the sign-up form as this person. Returns what they were told. */
-export async function signUp(stage: Stage, userId: string, form: Form): Promise<string> {
+/** What someone was shown: the words, and the labels of the buttons under them. */
+export interface Shown {
+  told: string;
+  buttons: string[];
+}
+
+function screen(): { shown: Shown; say: (message: string | { content?: string; components?: unknown }) => Promise<void> } {
+  const shown: Shown = { told: '', buttons: [] };
+  const say = async (message: string | { content?: string; components?: unknown }) => {
+    shown.told = typeof message === 'string' ? message : (message.content ?? '');
+    shown.buttons = typeof message === 'string' ? [] : buttonLabels(message.components);
+  };
+  return { shown, say };
+}
+
+/** Fill in and submit the sign-up form as this person. Returns what they were shown next. */
+export async function submitForm(stage: Stage, userId: string, form: Omit<Form, 'nickname'>): Promise<Shown> {
   const { server, db, intake } = stage;
-  let told = '';
-  const say = async (message: string | { content: string }) => void (told = typeof message === 'string' ? message : message.content);
+  const { shown, say } = screen();
   await handleIntakeForm(
     {
       channelId: intake.id,
@@ -61,7 +83,6 @@ export async function signUp(stage: Stage, userId: string, form: Form): Promise<
       fields: {
         getCheckbox: () => form.adult ?? true,
         getStringSelectValues: (id: string) => ({ gender: [form.gender], age: ['1'], interests: ['Music', 'Books'] })[id] ?? [],
-        getTextInputValue: () => form.nickname,
       },
       deferReply: async () => undefined,
       editReply: say,
@@ -69,7 +90,50 @@ export async function signUp(stage: Stage, userId: string, form: Form): Promise<
     } as unknown as ModalSubmitInteraction<'cached'>,
     db,
   );
-  return told;
+  return shown;
+}
+
+/** Press a button in the shared sign-up channel, or on the nickname choice. Returns what replaced it. */
+export async function pressIntake(
+  stage: Stage,
+  userId: string,
+  customId: string,
+  handler: (interaction: ButtonInteraction<'cached'>, db: Db) => Promise<void>,
+  discordName?: string,
+): Promise<Shown> {
+  const { shown, say } = screen();
+  await handler(
+    {
+      customId,
+      channelId: stage.intake.id,
+      user: { id: userId, ...(discordName ? { username: discordName } : {}) },
+      member: stage.server.member(userId),
+      guildId: stage.server.id,
+      guild: stage.server.guild,
+      reply: say,
+      update: say,
+      editReply: say,
+      deferReply: async () => undefined,
+      deferUpdate: async () => undefined,
+      // A pop-up form: its title stands in for what the person was shown.
+      showModal: async (modal: { toJSON: () => { title: string } }) => void (shown.told = modal.toJSON().title),
+    } as unknown as ButtonInteraction<'cached'>,
+    stage.db,
+  );
+  return shown;
+}
+
+/**
+ * Sign up as this person: the form, then their nickname. Returns the last thing they were told,
+ * which for a refused form is the reason.
+ */
+export async function signUp(stage: Stage, userId: string, form: Form): Promise<string> {
+  const afterForm = await submitForm(stage, userId, form);
+  const member = await memberByUser(stage.db, stage.server.id, userId);
+  if (!member || !afterForm.told.includes('pick your nickname')) return afterForm.told;
+  // The names on offer are random, so the one this test wants is put among them, then picked.
+  await setNicknameOffers(stage.db, member.id, [[form.nickname, 'Spare Name One', 'Spare Name Two']]);
+  return (await pressIntake(stage, userId, `${INTAKE_NICK_PREFIX}${form.nickname}`, handleNicknamePick, form.discordName)).told;
 }
 
 /** A member's pod room, where voice notes are sent and heard. */

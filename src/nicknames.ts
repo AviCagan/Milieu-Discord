@@ -1,3 +1,5 @@
+import { shuffle } from './random.js';
+
 /** The colours a member can pick. They are Discord's own default avatars, so nothing has to be hosted. */
 export const AVATARS = ['Blue', 'Grey', 'Green', 'Orange', 'Red', 'Pink'] as const;
 
@@ -118,4 +120,47 @@ export function cleanNickname(raw: string, ownNames: readonly string[] = []): { 
     return { problem: 'Please pick a nickname that is not your Discord name, so your pod cannot find your profile.' };
   }
   return { nickname };
+}
+
+// Nicknames are made from one word of each list, such as "Amber Fox". Pod names use places
+// ("Warm Lantern"), so a nickname is never mistaken for a pod.
+const NICKNAME_FIRST = [
+  'Amber', 'Azure', 'Blue', 'Bright', 'Calm', 'Clever', 'Coral', 'Cosy', 'Crimson', 'Dusty',
+  'Ember', 'Gentle', 'Golden', 'Hazel', 'Indigo', 'Ivory', 'Jade', 'Jolly', 'Kind', 'Lilac',
+  'Lucky', 'Mellow', 'Merry', 'Misty', 'Mossy', 'Olive', 'Opal', 'Peach', 'Pearl', 'Plum',
+  'Quiet', 'Rosy', 'Ruby', 'Rusty', 'Sage', 'Sandy', 'Scarlet', 'Silver', 'Snowy', 'Soft',
+  'Sunny', 'Teal', 'Velvet', 'Violet', 'Warm', 'Winter', 'Woolly', 'Zesty',
+] as const;
+const NICKNAME_SECOND = [
+  'Badger', 'Beetle', 'Birch', 'Bison', 'Cedar', 'Clover', 'Crane', 'Daisy', 'Deer', 'Dove',
+  'Falcon', 'Fawn', 'Fern', 'Finch', 'Fox', 'Gecko', 'Goose', 'Hare', 'Hawk', 'Hedgehog',
+  'Heron', 'Ibis', 'Ivy', 'Jay', 'Juniper', 'Koala', 'Lark', 'Lemur', 'Lotus', 'Lynx',
+  'Magpie', 'Maple', 'Marten', 'Mole', 'Moth', 'Newt', 'Osprey', 'Otter', 'Owl', 'Panda',
+  'Pika', 'Plover', 'Poppy', 'Puffin', 'Quail', 'Rabbit', 'Raven', 'Robin', 'Rowan', 'Seal',
+  'Sparrow', 'Squirrel', 'Stoat', 'Swan', 'Tern', 'Thistle', 'Toad', 'Tulip', 'Turtle', 'Vole',
+  'Walrus', 'Whale', 'Willow', 'Wolf', 'Wren',
+] as const;
+
+/** Every nickname the bot can offer. */
+export const ALL_NICKNAMES: readonly string[] = NICKNAME_FIRST.flatMap((first) =>
+  NICKNAME_SECOND.map((second) => `${first} ${second}`),
+);
+
+/** How many nicknames a person is shown at a time. */
+export const OFFER_SIZE = 5;
+
+/**
+ * Choose nicknames to offer one person. None is in `unavailable` (taken, or on offer to
+ * someone else), whatever its capitals, and none could lead back to `ownNames`, the person's
+ * own Discord names. Fewer than asked for come back only if the names have run out.
+ */
+export function pickOffers(
+  unavailable: Iterable<string>,
+  ownNames: readonly string[],
+  random: () => number,
+  count: number = OFFER_SIZE,
+): string[] {
+  const gone = new Set([...unavailable].map((name) => name.toLowerCase()));
+  const free = ALL_NICKNAMES.filter((name) => !gone.has(name.toLowerCase()) && 'nickname' in cleanNickname(name, ownNames));
+  return shuffle([...free], random).slice(0, count);
 }
