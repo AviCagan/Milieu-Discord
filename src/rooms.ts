@@ -5,12 +5,9 @@ import {
   type Guild,
   type OverwriteResolvable,
   type TextChannel,
-  type VoiceChannel,
 } from 'discord.js';
 import {
   BOT_ROOM_ALLOW,
-  CALL_ALLOW,
-  CALL_DENY,
   MEMBER_ALLOW,
   MEMBER_DENY,
   READ_ONLY_ALLOW,
@@ -27,8 +24,6 @@ const ABOUT_NAME = 'what-is-milieu';
 const POD_ROOM_NAME = 'your-pod';
 const DESK_NAME = 'front-desk';
 const ROOMS_CATEGORY = 'Pods';
-const CALLS_CATEGORY = 'Calls';
-const CALL_NAME = 'pod-call';
 // Discord allows 50 channels in a category.
 const CHANNELS_PER_CATEGORY = 50;
 
@@ -112,25 +107,6 @@ export function createFrontChannels(guild: Guild): Promise<{ intake: TextChannel
     const intake = await guild.channels.create({ name: INTAKE_NAME, type: ChannelType.GuildText, position: 0, permissionOverwrites });
     const about = await guild.channels.create({ name: ABOUT_NAME, type: ChannelType.GuildText, position: 1, permissionOverwrites });
     return { intake, about };
-  });
-}
-
-/** A voice channel only these members can see and join. */
-export function createCallChannel(guild: Guild, userIds: string[]): Promise<VoiceChannel> {
-  return inTurn(guild.id, async () => {
-    const category = await categoryWithSpace(guild, CALLS_CATEGORY, 1);
-    return guild.channels.create({
-      name: CALL_NAME,
-      type: ChannelType.GuildVoice,
-      parent: category.id,
-      permissionOverwrites: [
-        { id: guild.roles.everyone.id, type: OverwriteType.Role, deny: ['ViewChannel', 'Connect'] },
-        { id: guild.client.user.id, type: OverwriteType.Member, allow: ['ViewChannel', 'Connect', 'ManageChannels'] },
-        ...userIds.map(
-          (id): OverwriteResolvable => ({ id, type: OverwriteType.Member, allow: [...CALL_ALLOW], deny: [...CALL_DENY] }),
-        ),
-      ],
-    });
   });
 }
 

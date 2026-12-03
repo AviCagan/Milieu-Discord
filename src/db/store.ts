@@ -907,68 +907,6 @@ export async function closePod(db: Db, guildId: string, podId: number): Promise<
   });
 }
 
-// ---- Calls ----
-
-export interface Call {
-  callId: number;
-  podId: number;
-  channelId: string;
-  closesAt: Date;
-}
-
-interface CallRow extends Row {
-  id: number;
-  pod_id: number;
-  channel_id: string;
-  closes_at: Date | string;
-}
-
-const toCall = (row: CallRow): Call => ({
-  callId: row.id,
-  podId: row.pod_id,
-  channelId: row.channel_id,
-  closesAt: new Date(row.closes_at),
-});
-
-export async function activeCall(db: Db, podId: number): Promise<Call | undefined> {
-  const [row] = await db.query<CallRow>('select * from calls where pod_id = $1 and closed_at is null', [podId]);
-  return row && toCall(row);
-}
-
-/** Record a newly opened call. Returns false if the pod already has one open. */
-export async function recordCall(
-  db: Db,
-  call: { podId: number; requestedBy: number; channelId: string; hours: number; openedAt: Date; closesAt: Date },
-): Promise<boolean> {
-  const rows = await db.query(
-    `insert into calls (pod_id, requested_by, channel_id, hours, opened_at, closes_at)
-     select $1, $2, $3, $4, $5, $6
-     where not exists (select 1 from calls where pod_id = $1 and closed_at is null)
-     returning id`,
-    [call.podId, call.requestedBy, call.channelId, call.hours, call.openedAt, call.closesAt],
-  );
-  return rows.length > 0;
-}
-
-/** Calls whose time is up. */
-export async function dueCalls(db: Db, guildId: string, now: Date): Promise<Call[]> {
-  const rows = await db.query<CallRow>(
-    `select c.* from calls c join pods p on p.id = c.pod_id
-     where p.guild_id = $1 and c.closed_at is null and c.closes_at <= $2 order by c.id`,
-    [guildId, now],
-  );
-  return rows.map(toCall);
-}
-
-/** Mark a call closed. Returns false if it already was, so it is never closed twice. */
-export async function closeCall(db: Db, callId: number, now: Date): Promise<boolean> {
-  const rows = await db.query('update calls set closed_at = $2 where id = $1 and closed_at is null returning id', [
-    callId,
-    now,
-  ]);
-  return rows.length > 0;
-}
-
 // ---- Reports made at the front desk ----
 
 export async function addMemberReport(

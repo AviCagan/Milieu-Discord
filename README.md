@@ -11,14 +11,13 @@ A member sees four channels, top to bottom:
 | `rules-and-intake` | Everyone | The sign-up button, with the rules written underneath by staff |
 | `what-is-milieu` | Everyone | A short description and links, written by staff |
 | `your-pod` | Only that member and the bot | Their pod: they record voice notes here and hear their pod-mates' |
-| `front-desk` | Only that member and the bot | Everything between the member and the bot: requesting a call, reporting someone, check-ins and reminders |
+| `front-desk` | Only that member and the bot | Everything between the member and the bot: reporting someone, check-ins, reminders and votes |
 
 A voice note recorded in a pod room is copied into each pod-mate's pod room as a voice note under the sender's pod name. Pod-mates never share a text channel, so a note does not lead to a profile.
 
-Two things do show Discord accounts, and members are told about the second:
+Everyone can see the two shared channels, so their member list shows who is in the server. Discord has no setting to hide that list. It does not show who has which pod name or who is in which pod.
 
-- Everyone can see the two shared channels, so their member list shows who is in the server. It does not show who has which pod name or who is in which pod.
-- A pod call is an ordinary Discord voice channel, so pod-mates who join one see each other's accounts.
+Live voice calls are not offered, because a Discord voice channel always shows the accounts of the people in it.
 
 Each member uses two channels, and Discord allows 500 a server, so one server holds about 240 members.
 
@@ -27,12 +26,11 @@ Each member uses two channels, and Discord allows 500 a server, so one server ho
 - **Sign-up.** The form asks for gender, age range, interests, a pod name and an 18+ box. The member's two rooms are then created, and a colour for their avatar and one baseline question wait at their front desk.
 - **Matching.** `/pilot open-pods` places the people waiting into pods. Half the pods are single-gender and half mixed, chosen at random. Mixed pods are balanced. Half of each kind aim for a narrow age range.
 - **Pods.** Voice notes are relayed between pod-mates. Typed messages and notes over the limit are removed. Emoji reactions are mirrored. A pinned pod card shows who is in the pod and when each last spoke.
-- **Calls.** A member presses **Request a call** at their front desk and picks 1, 2 or 3 hours. A voice channel opens that only their pod can join, every pod-mate is told, and it closes by itself. Calls are voice only.
 - **Prompts.** Staff send a typed or recorded prompt to every pod or to one, now or after a delay.
 - **Quiet members.** A member is nudged at their front desk after two and three days without a note. After a week they show as inactive and their pod-mates vote; if all of them vote Replace within two days, the seat goes to the best fit on the waiting list. A note from the member cancels the vote.
 - **Check-ins.** Each member gets a four-question check-in every week, and staff can post an exit survey.
 - **Report and block.** A member reports someone from their front desk, or reacts to a note with 🚩 to send that note to staff, or with 🔇 to stop hearing that person. None of this is shown to the pod.
-- **Staff tools.** Sign-ups, reports, calls and votes are announced in the staff channel, a digest of each pod's activity and check-ins is posted daily, and settings are changed from Discord.
+- **Staff tools.** Sign-ups, reports and votes are announced in the staff channel, a digest of each pod's activity and check-ins is posted daily, and settings are changed from Discord.
 
 Not built yet: the day-14 "keep" picks. For now staff close a pod that has gone flat with `/pilot close-pod`, and `/pilot open-pods` matches its members again.
 
@@ -66,8 +64,6 @@ You need Node 20 or newer and a Postgres database.
 
 7. In the staff channel, run `/pilot setup` and pick that channel. The bot creates `rules-and-intake`, with the sign-up button, and `what-is-milieu`.
 8. Write the rules under the sign-up button, and the description and links in `what-is-milieu`. Members cannot post in either.
-
-If the bot was invited before the call feature existed, open the invite link again so it gains the voice permissions.
 
 The token and the database connection string are passwords. They live only in `.env`, which git ignores.
 
@@ -117,8 +113,7 @@ The tests use an in-process Postgres, so nothing needs installing. To run them a
 | `src/members.ts` | A member's two rooms, and tidying up when they leave |
 | `src/rooms.ts` | Creating each kind of channel with the right permissions |
 | `src/intake.ts` | The sign-up button and form |
-| `src/desk.ts` | The front desk buttons and reporting a member |
-| `src/calls.ts` | Pod calls |
+| `src/desk.ts` | The front desk and reporting a member |
 | `src/matching.ts` | Placing people into pods, and choosing who takes a freed seat |
 | `src/pods.ts` | Opening the pods the matcher planned, and filling freed seats |
 | `src/relay.ts` | Relaying voice notes and mirroring reactions |

@@ -157,26 +157,16 @@ const MIGRATIONS: { name: string; statements: string[] }[] = [
     ],
   },
   {
-    name: '004_layout_and_calls',
+    // Written so it is safe on a database that already has these columns.
+    name: '004_layout',
     statements: [
       // Each member now has two private rooms: their pod room and a front desk for everything else.
-      `alter table members add column desk_channel_id text`,
-      `create unique index members_desk on members (desk_channel_id)`,
+      `alter table members add column if not exists desk_channel_id text`,
+      `create unique index if not exists members_desk on members (desk_channel_id)`,
       // The two channels everyone sees at the top of the server.
-      `alter table guild_settings add column intake_channel_id text`,
-      `alter table guild_settings add column about_channel_id text`,
-      `create table calls (
-        id integer generated always as identity primary key,
-        pod_id integer not null references pods (id),
-        requested_by integer not null references members (id),
-        channel_id text not null,
-        hours smallint not null,
-        opened_at timestamptz not null,
-        closes_at timestamptz not null,
-        closed_at timestamptz
-      )`,
-      `create unique index calls_one_open_per_pod on calls (pod_id) where closed_at is null`,
-      `create table member_reports (
+      `alter table guild_settings add column if not exists intake_channel_id text`,
+      `alter table guild_settings add column if not exists about_channel_id text`,
+      `create table if not exists member_reports (
         id integer generated always as identity primary key,
         reporter_id integer not null references members (id),
         reported_id integer not null references members (id),
@@ -184,7 +174,6 @@ const MIGRATIONS: { name: string; statements: string[] }[] = [
         details text not null,
         created_at timestamptz not null default now()
       )`,
-      `alter table calls enable row level security`,
       `alter table member_reports enable row level security`,
     ],
   },

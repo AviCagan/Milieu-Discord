@@ -28,19 +28,6 @@ export const MEMBER_DENY = [
 export const READ_ONLY_ALLOW = [P.ViewChannel, P.ReadMessageHistory] as const;
 export const READ_ONLY_DENY = [P.SendMessages, P.SendVoiceMessages, P.AddReactions, ...MEMBER_DENY] as const;
 
-/** A pod call is voice only: no video, screen share, soundboard, activities or typed chat. */
-export const CALL_ALLOW = [P.ViewChannel, P.Connect, P.Speak, P.UseVAD] as const;
-export const CALL_DENY = [
-  P.Stream,
-  P.UseSoundboard,
-  P.UseExternalSounds,
-  P.UseEmbeddedActivities,
-  P.SendMessages,
-  P.SendVoiceMessages,
-  P.AddReactions,
-  ...MEMBER_DENY,
-] as const;
-
 /** What the bot needs inside a member's room to relay, tidy up and mirror reactions. */
 export const BOT_ROOM_ALLOW = [
   P.ViewChannel,
@@ -64,8 +51,6 @@ export const INVITE_PERMISSIONS = [
     ...MEMBER_ALLOW,
     ...MEMBER_DENY,
     ...READ_ONLY_DENY,
-    ...CALL_ALLOW,
-    ...CALL_DENY,
     ...BOT_ROOM_ALLOW,
     P.ManageChannels,
     P.ManageRoles,

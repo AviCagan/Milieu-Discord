@@ -34,7 +34,7 @@ export function renderPodCard(roster: PodMate[], viewerMemberId: number, noteCap
     `Hold the microphone button to record a voice note of up to ${formatDuration(noteCapSeconds)}. ` +
       'Everyone above hears it, and you hear theirs here. Typed messages are removed.',
     `React to a note with ${REPORT_EMOJI} to report it to staff, or ${BLOCK_EMOJI} to stop hearing that person. Nobody in your pod sees either.`,
-    'To request a pod call or report a member, use your front desk.',
+    'To report a member, use your front desk.',
   ].join('\n');
 }
 

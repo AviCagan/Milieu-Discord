@@ -16,22 +16,20 @@ import type { Db } from './db/client.js';
 import { addMemberReport, memberByDesk, openSeat, podRoster } from './db/store.js';
 import { notifyStaff } from './staff.js';
 
-export const DESK_CALL = 'desk:call';
 export const DESK_REPORT = 'desk:report';
 export const DESK_REPORT_FORM = 'desk:report-form';
 
 const MAX_REPORT_LENGTH = 1000;
 
-/** The buttons at a member's front desk. Anything else members may do later is added here. */
+/** What a member can do at their front desk. Anything else they may do later is added here as another button. */
 export function deskMenu(): MessageCreateOptions {
   return {
     content: [
       '**Front desk.** This room is just you and the bot. Your pod never sees it.',
-      'Use the buttons below at any time. They are also under this channel’s pinned messages.',
+      'Reminders and check-ins arrive here, and the button below is always under this channel’s pinned messages.',
     ].join('\n'),
     components: [
       new ActionRowBuilder<ButtonBuilder>().addComponents(
-        new ButtonBuilder().setCustomId(DESK_CALL).setLabel('Request a call').setStyle(ButtonStyle.Primary),
         new ButtonBuilder().setCustomId(DESK_REPORT).setLabel('Report a member').setStyle(ButtonStyle.Secondary),
       ),
     ],

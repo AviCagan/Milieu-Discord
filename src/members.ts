@@ -1,5 +1,4 @@
 import { PermissionFlagsBits, type Guild, type GuildMember } from 'discord.js';
-import { endPodCall } from './calls.js';
 import type { Db } from './db/client.js';
 import {
   counts,
@@ -127,8 +126,6 @@ export async function handleLeave(guild: Guild, userId: string, db: Db): Promise
   }
   if (podId !== undefined) {
     const { settings } = await getGuildSettings(db, guild.id);
-    // A call in progress ends, so nobody is left on it with someone who has gone.
-    await endPodCall(guild, db, podId, new Date());
     await refreshPodCards(guild, db, podId, settings.noteCapSeconds);
     await fillOpenSeats(guild, db, settings);
   }

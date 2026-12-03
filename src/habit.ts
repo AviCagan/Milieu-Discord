@@ -1,6 +1,5 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, type ButtonInteraction, type Guild } from 'discord.js';
 import { postDueCheckins } from './checkins.js';
-import { endPodCall } from './calls.js';
 import type { Db } from './db/client.js';
 import {
   addBallot,
@@ -109,8 +108,6 @@ async function settleVote(guild: Guild, db: Db, vote: Vote, outcome: NonNullable
   if (outcome !== 'replaced') return;
 
   await endSeat(db, target.id, 'voted out');
-  // A call in progress ends, so the member who has left the pod cannot stay on it.
-  await endPodCall(guild, db, seat.podId, new Date());
   // Their old pod room held the pod's notes, so they get a fresh one and go back on the waiting list.
   await resetPodRoom(
     guild,

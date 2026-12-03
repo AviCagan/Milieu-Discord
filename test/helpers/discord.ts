@@ -36,7 +36,7 @@ export class FakeRoom {
     readonly parentId: string | null,
     readonly overwrites: unknown[],
     readonly name = 'channel',
-    /** A text channel unless told otherwise; a pod call is a voice channel. */
+    /** A text channel unless told otherwise. */
     readonly type: ChannelType = ChannelType.GuildText,
   ) {}
 

@@ -6,7 +6,6 @@ import {
   SlashCommandBuilder,
   type ChatInputCommandInteraction,
 } from 'discord.js';
-import { endPodCall } from './calls.js';
 import { postExitSurvey } from './checkins.js';
 import type { Db } from './db/client.js';
 import {
@@ -293,7 +292,6 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
         await interaction.editReply(`There is no open pod ${podId}. \`/pilot digest\` lists the pods.`);
         return;
       }
-      await endPodCall(guild, db, podId, new Date());
       for (const member of members) {
         await resetPodRoom(guild, db, member.id, 'Your pod has been closed. You are back on the waiting list for a new one.');
       }

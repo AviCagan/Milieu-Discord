@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { ChannelType, PermissionFlagsBits, type MessageReaction, type ModalSubmitInteraction, type User } from 'discord.js';
-import { CALL_HOURS_PREFIX, closeDueCalls, handleCallHours, handleCallRequest } from '../src/calls.js';
+import type { MessageReaction, ModalSubmitInteraction, User } from 'discord.js';
 import { CHECKIN_FORM_PREFIX, EXIT_FORM, handleSurveyForm, postDueCheckins, postExitSurvey } from '../src/checkins.js';
 import type { Db } from '../src/db/client.js';
 import {
@@ -12,8 +11,8 @@ import {
   memberByUser,
   waitingMembers,
 } from '../src/db/store.js';
-import { DESK_CALL, DESK_REPORT, handleReportForm, handleReportStart } from '../src/desk.js';
-import { handleLeave, resetPodRoom } from '../src/members.js';
+import { DESK_REPORT, handleReportForm, handleReportStart } from '../src/desk.js';
+import { resetPodRoom } from '../src/members.js';
 import { openPods } from '../src/pods.js';
 import { handleRoomMessage } from '../src/relay.js';
 import { BLOCK_EMOJI, REPORT_EMOJI, handleSafetyReaction } from '../src/safety.js';
@@ -23,8 +22,8 @@ import { FakeServer, type FakeRoom } from './helpers/discord.js';
 import { allPosts, deskOf, heard, lastPost, podCard, podRoomOf, press, setUp, signUp, type Stage } from './helpers/scenario.js';
 
 /**
- * A third story, in one pod of three: the front desk, calls, check-ins, the exit survey,
- * report, block and closing the pod.
+ * A third story, in one pod of three: the front desk, check-ins, the exit survey, report,
+ * block and closing the pod.
  */
 
 let db: Db;
@@ -33,8 +32,7 @@ const server = new FakeServer();
 const guild = server.guild;
 let podId: number;
 const NAMES: Record<string, string> = { a: 'Amber Fox', b: 'Blue Heron', c: 'Coral Finch', z: 'Zinc Lynx' };
-const HOUR = 3_600_000;
-const DAY = 24 * HOUR;
+const DAY = 24 * 3_600_000;
 
 async function speak(userId: string): Promise<void> {
   await handleRoomMessage(server.message(userId, await podRoomOf(stage, userId), { voiceSeconds: 10 }), db);
@@ -90,65 +88,11 @@ before(async () => {
 });
 after(() => db.close());
 
-test('the front desk offers a call and a report, and the pod card points to it', async () => {
+test('the front desk offers a way to report a member, and the pod card points to it', async () => {
   const desk = await deskOf(stage, 'a');
   assert.match(allPosts(desk), /Front desk.*just you and the bot/s);
+  assert.doesNotMatch(allPosts(desk), /call/i, 'calls are not offered');
   assert.match(podCard(await podRoomOf(stage, 'a'))?.content ?? '', new RegExp(`${REPORT_EMOJI} to report.*${BLOCK_EMOJI} to stop hearing.*front desk`, 's'));
-});
-
-test('a call needs a pod: someone on the waiting list is told so', async () => {
-  assert.match((await press(stage, 'z', DESK_CALL, handleCallRequest)).told, /once you are in a pod/);
-  assert.equal(server.named('pod-call').length, 0);
-});
-
-test('requesting a call asks for one, two or three hours, with a note about being seen', async () => {
-  const asked = await press(stage, 'a', DESK_CALL, handleCallRequest);
-  assert.match(asked.told, /How long should the call stay open\?.*see your Discord account/s);
-  assert.equal(asked.components, 1);
-  assert.match((await press(stage, 'a', `${CALL_HOURS_PREFIX}9`, (i, d) => handleCallHours(i, d, new Date()))).told, /once you are in a pod/);
-  assert.equal(server.named('pod-call').length, 0, 'only one, two or three hours are accepted');
-});
-
-const opened = new Date();
-
-test('a call opens a voice channel only the pod can join, and tells every pod-mate', async () => {
-  const told = await press(stage, 'a', `${CALL_HOURS_PREFIX}2`, (i, d) => handleCallHours(i, d, opened));
-  const [call] = server.named('pod-call');
-  assert.ok(call);
-  assert.match(told.told, new RegExp(`Your pod call is open: <#${call.id}>`));
-  assert.equal(call.type, ChannelType.GuildVoice);
-
-  const overwrites = call.overwrites as { id: string; allow: unknown[]; deny: unknown[] }[];
-  assert.ok(overwrites[0]?.deny.includes('Connect'), 'everyone else is kept out');
-  const invited = overwrites.slice(2);
-  assert.deepEqual(invited.map((entry) => entry.id).sort(), ['a', 'b', 'c']);
-  assert.ok(invited.every((entry) => entry.allow.includes(PermissionFlagsBits.Speak)));
-  assert.ok(invited.every((entry) => entry.deny.includes(PermissionFlagsBits.Stream)), 'voice only: no video or screen share');
-
-  for (const mate of ['a', 'b', 'c']) {
-    assert.match(lastPost(await podRoomOf(stage, mate)), new RegExp(`Amber Fox\\*\\* opened a pod call for 2 hours: <#${call.id}>.*Joining is up to you`, 's'));
-  }
-  assert.match(lastPost(stage.staff), /Amber Fox\*\* opened a 2-hour call/);
-
-  // A second request, from anyone in the pod, points to the call that is already open.
-  assert.match((await press(stage, 'b', DESK_CALL, handleCallRequest)).told, new RegExp(`already has a call open: <#${call.id}>`));
-  await press(stage, 'b', `${CALL_HOURS_PREFIX}1`, (i, d) => handleCallHours(i, d, new Date()));
-  assert.equal(server.named('pod-call').length, 1);
-});
-
-test('the call closes by itself when its time is up, and not before', async () => {
-  const [call] = server.named('pod-call');
-  assert.ok(call);
-  await closeDueCalls(guild, db, new Date(opened.getTime() + 2 * HOUR - 60_000));
-  assert.equal(call.deleted, false);
-
-  await closeDueCalls(guild, db, new Date(opened.getTime() + 2 * HOUR + 1000));
-  assert.equal(call.deleted, true);
-  assert.equal(lastPost(await podRoomOf(stage, 'c')), 'The pod call has ended.');
-
-  // Once it has closed, a new call can be opened.
-  await press(stage, 'c', `${CALL_HOURS_PREFIX}1`, (i, d) => handleCallHours(i, d, new Date()));
-  assert.equal(server.named('pod-call').length, 1);
 });
 
 test('a report from the front desk reaches staff with the words, and only for a current pod-mate', async () => {
@@ -176,12 +120,12 @@ test('a report from the front desk reaches staff with the words, and only for a 
 
 test('a check-in goes to each front desk once the pod enters a new week, and only once', async () => {
   await postDueCheckins(guild, db, new Date(Date.now() + 6 * DAY));
-  assert.doesNotMatch(allPosts(await deskOf(stage, 'a')), /check-in/);
+  assert.doesNotMatch(allPosts(await deskOf(stage, 'a')), /Week \d+ check-in/);
 
-  const weekOne = new Date(Date.now() + 7 * DAY + HOUR);
+  const weekOne = new Date(Date.now() + 7 * DAY + 3_600_000);
   await postDueCheckins(guild, db, weekOne);
   for (const userId of ['a', 'b', 'c']) assert.match(lastPost(await deskOf(stage, userId)), /Week 1 check-in/);
-  assert.doesNotMatch(allPosts(await deskOf(stage, 'z')), /check-in/, 'nobody on the waiting list is asked');
+  assert.doesNotMatch(allPosts(await deskOf(stage, 'z')), /Week \d+ check-in/, 'nobody on the waiting list is asked');
   const posts = (await deskOf(stage, 'a')).visible.length;
   await postDueCheckins(guild, db, weekOne);
   assert.equal((await deskOf(stage, 'a')).visible.length, posts);
@@ -258,15 +202,6 @@ test('a block stops notes passing between two members in both directions, and on
   assert.equal(await count('b'), before.b + 2);
 });
 
-test('a call in progress ends when someone leaves the pod', async () => {
-  const [call] = server.named('pod-call');
-  assert.ok(call && !call.deleted);
-  await handleLeave(guild, 'b', db);
-  assert.equal(call.deleted, true);
-  // The seat goes to the person who was waiting.
-  assert.match(lastPost(await podRoomOf(stage, 'a')), /\*\*Zinc Lynx\*\* has joined your pod/);
-});
-
 test('closing a pod puts its members back on the waiting list with an empty pod room', async () => {
   const oldRoom = await podRoomOf(stage, 'a');
   const desk = await deskOf(stage, 'a');
@@ -280,8 +215,9 @@ test('closing a pod puts its members back on the waiting list with an empty pod 
   assert.match(allPosts(desk), /Your pod has been closed\..*waiting list for the next pod/s);
   const fresh = await podRoomOf(stage, 'a');
   assert.match(lastPost(fresh), /quiet until your pod opens/);
-  assert.equal((await waitingMembers(db, server.id)).length, 3);
-  assert.deepEqual(await counts(db, server.id), { signedUp: 3, waiting: 3, seated: 0, pods: 0 });
+  // The three from the pod join Zinc Lynx, who was already waiting.
+  assert.equal((await waitingMembers(db, server.id)).length, 4);
+  assert.deepEqual(await counts(db, server.id), { signedUp: 4, waiting: 4, seated: 0, pods: 0 });
 
   // A note sent now is held back: nobody is in a pod.
   const note = server.message('a', fresh, { voiceSeconds: 5 });
