@@ -16,7 +16,7 @@ import {
   waitingMembers,
 } from '../src/db/store.js';
 import { INTAKE_START, handleIntakeStart } from '../src/intake.js';
-import { handleJoin, removeFromPilot, renameMember, resetPodRoom, restoreToPilot, syncRooms } from '../src/members.js';
+import { handleJoin, removeFromPod, renameMember, resetPodRoom, restoreToPilot, syncRooms } from '../src/members.js';
 import { settlePods } from '../src/placement.js';
 import { testDb } from './helpers/db.js';
 import { FakeServer } from './helpers/discord.js';
@@ -108,7 +108,8 @@ test('an inactive member who rejoins gets the role again, and restoring a remove
   await handleJoin(server.join(waiting.userId), db);
   assert.deepEqual(server.rolesOf(waiting.userId), ['inactive']);
 
-  await removeFromPilot(guild, db, waiting.id, new Date());
+  // Removed for good, as when staff remove someone from the server.
+  assert.equal(await removeFromPod(guild, db, waiting.id, new Date(), { final: true }), 'out');
   const removed = await memberByUser(db, server.id, waiting.userId);
   assert.ok(removed?.removed && removed.inactive);
   assert.equal(await restoreToPilot(guild, db, removed), true);

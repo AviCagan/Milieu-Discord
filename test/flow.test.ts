@@ -134,7 +134,7 @@ test('the first pods open by themselves when the launch number signs up, and eac
   assert.match(card.content, /up to 1:00/);
   assert.match(card.content, /front desk/);
   assert.match(card.content, /^\*\*Your pod\*\*\n/);
-  assert.match(lastPost(room), /\*\*Your pod is open\.\*\*/);
+  assert.match(lastPost(room), /^<@u1> \*\*Your pod is open\.\*\*/, 'with a mention, so they are told the moment it opens');
   assert.doesNotMatch(allPosts(room), /5\d\d/, 'the number is not in what is posted in the room');
   assert.doesNotMatch(allPosts(room), /Waiting room/, 'the waiting count is cleared');
 

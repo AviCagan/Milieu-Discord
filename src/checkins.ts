@@ -26,7 +26,7 @@ import {
   setCheckinWeek,
   setReminderWeek,
 } from './db/store.js';
-import { fetchRoom } from './rooms.js';
+import { tellAtDesk } from './notify.js';
 import { PRIVACY_NOTE } from './wording.js';
 
 export const CHECKIN_PREFIX = 'checkin:';
@@ -130,26 +130,22 @@ async function postKeepPicks(guild: Guild, db: Db, podId: number): Promise<void>
   const roster = await podRoster(db, podId);
   for (const mate of roster) {
     const others = roster.filter((other) => other.memberId !== mate.memberId);
-    const desk = await fetchRoom(guild, mate.deskChannelId);
-    if (!desk || others.length === 0) continue;
-    await desk
-      .send({
-        content:
-          '**One more this week.** Who in your pod would you most like to stay with? Pick as many as you like, or skip it. ' +
-          `Nobody in your pod sees your answer. ${PRIVACY_NOTE}`,
-        components: [
-          new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
-            new StringSelectMenuBuilder()
-              .setCustomId(KEEP_PICK)
-              .setPlaceholder('Choose pod-mates')
-              .setMinValues(1)
-              .setMaxValues(others.length)
-              .addOptions(others.map((other) => ({ label: other.nickname, value: String(other.memberId) }))),
-          ),
-        ],
-        allowedMentions: { parse: [] },
-      })
-      .catch((error) => console.error(`Pod ${podId}: could not ask who to stay with:`, error));
+    if (others.length === 0) continue;
+    await tellAtDesk(guild, db, mate.deskChannelId, {
+      content:
+        '**One more this week.** Who in your pod would you most like to stay with? Pick as many as you like, or skip it. ' +
+        `Nobody in your pod sees your answer. ${PRIVACY_NOTE}`,
+      components: [
+        new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+          new StringSelectMenuBuilder()
+            .setCustomId(KEEP_PICK)
+            .setPlaceholder('Choose pod-mates')
+            .setMinValues(1)
+            .setMaxValues(others.length)
+            .addOptions(others.map((other) => ({ label: other.nickname, value: String(other.memberId) }))),
+        ),
+      ],
+    });
   }
 }
 
@@ -158,8 +154,7 @@ export async function postDueCheckins(guild: Guild, db: Db, now: Date): Promise<
   for (const { podId, week } of await podsDueCheckin(db, guild.id, now)) {
     await setCheckinWeek(db, podId, week, now);
     for (const roomId of await seatedRooms(db, guild.id, podId, 'desk')) {
-      const room = await fetchRoom(guild, roomId);
-      await room?.send(checkinPrompt(week)).catch((error) => console.error(`Pod ${podId}: could not post the check-in:`, error));
+      await tellAtDesk(guild, db, roomId, checkinPrompt(week));
     }
     if (week === KEEP_PICK_WEEK) await postKeepPicks(guild, db, podId);
   }
@@ -170,13 +165,10 @@ export async function remindCheckins(guild: Guild, db: Db, now: Date): Promise<v
   for (const { podId, week } of await podsDueReminder(db, guild.id, now, REMIND_AFTER_MS)) {
     await setReminderWeek(db, podId, week);
     for (const deskId of await desksWithoutCheckin(db, podId, week)) {
-      const desk = await fetchRoom(guild, deskId);
-      await desk
-        ?.send({
-          content: `**A reminder.** Your week ${week} check-in is still waiting. It takes about a minute. ${PRIVACY_NOTE}`,
-          components: [startButton(`${CHECKIN_PREFIX}${week}`, 'Check in')],
-        })
-        .catch((error) => console.error(`Pod ${podId}: could not post the check-in reminder:`, error));
+      await tellAtDesk(guild, db, deskId, {
+        content: `**A reminder.** Your week ${week} check-in is still waiting. It takes about a minute. ${PRIVACY_NOTE}`,
+        components: [startButton(`${CHECKIN_PREFIX}${week}`, 'Check in')],
+      });
     }
   }
 }
@@ -185,13 +177,11 @@ export async function remindCheckins(guild: Guild, db: Db, now: Date): Promise<v
 export async function postExitSurvey(guild: Guild, db: Db): Promise<number> {
   let reached = 0;
   for (const roomId of await seatedRooms(db, guild.id, null, 'desk')) {
-    const room = await fetchRoom(guild, roomId);
-    if (!room) continue;
-    await room.send({
+    const posted = await tellAtDesk(guild, db, roomId, {
       content: `**One last survey.** Four questions about your time in the pod. ${PRIVACY_NOTE}`,
       components: [startButton(EXIT_START, 'Start')],
     });
-    reached += 1;
+    if (posted) reached += 1;
   }
   return reached;
 }

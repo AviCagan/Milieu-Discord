@@ -1,7 +1,7 @@
 import type { Guild, MessageReaction, PartialMessageReaction, PartialUser, User } from 'discord.js';
 import type { Db } from './db/client.js';
 import { addBlock, blockedWith, memberByRoom, noteSender, removeBlock } from './db/store.js';
-import { fetchRoom } from './rooms.js';
+import { tellAtDesk } from './notify.js';
 import { notifyStaff, podLabel } from './staff.js';
 
 /** Reacting to a note with this stops notes passing between the two members. It is never shown to the pod. */
@@ -27,8 +27,10 @@ export async function handleBlockReaction(
   if (await addBlock(db, blocker.id, note.senderId)) {
     await notifyStaff(guild, db, `**Block** in ${await podLabel(db, note.podId)}: **${blocker.nickname}** blocked **${note.nickname}**.`);
   }
-  const desk = await fetchRoom(guild, blocker.deskChannelId);
-  await desk?.send(
+  await tellAtDesk(
+    guild,
+    db,
+    blocker.deskChannelId,
     `You will no longer hear **${note.nickname}**, and they will no longer hear you. Take the ${BLOCK_EMOJI} off their note to undo this. ` +
       'Staff have been told in case you need more help.',
   );
@@ -54,8 +56,10 @@ export async function handleBlockReactionRemoved(
   if (!(await removeBlock(db, blocker.id, note.senderId))) return true;
 
   const stillMuted = (await blockedWith(db, blocker.id)).has(note.senderId);
-  const desk = await fetchRoom(guild, blocker.deskChannelId);
-  await desk?.send(
+  await tellAtDesk(
+    guild,
+    db,
+    blocker.deskChannelId,
     stillMuted
       ? `You have taken your mute off **${note.nickname}**. They have muted you as well, so you will not hear each other until they undo theirs.`
       : `You will hear **${note.nickname}** again from now on, and they will hear you.`,

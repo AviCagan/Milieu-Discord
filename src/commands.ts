@@ -28,7 +28,7 @@ import {
   eraseFromPilot,
   kickFromServer,
   kickProblem,
-  removeFromPilot,
+  removeFromPod,
   renameMember,
   resetPodRoom,
   restoreToPilot,
@@ -126,7 +126,7 @@ export const pilotCommand = (() => {
     sub.addStringOption((option) => option.setName(name).setDescription(description).setRequired(true));
   command.addSubcommand((sub) => nickname(sub.setName('who').setDescription('Look up a nickname: the account behind it, where they are and reports about them')));
   command.addSubcommand((sub) =>
-    nickname(sub.setName('remove').setDescription('Remove a member from their pod, or from the server too')).addBooleanOption(
+    nickname(sub.setName('remove').setDescription('Remove a member from their pod (a second removal is final), or from the server')).addBooleanOption(
       (option) => option.setName('from_server').setDescription('Also remove them from the Discord server (default: no)'),
     ),
   );
@@ -138,7 +138,7 @@ export const pilotCommand = (() => {
     ),
   );
   command.addSubcommand((sub) =>
-    nickname(sub.setName('restore').setDescription('Undo a removal, so the member can be placed in a pod again')),
+    nickname(sub.setName('restore').setDescription('Undo a removal: it no longer counts, and the member can be placed again')),
   );
   command.addSubcommand((sub) =>
     sub
@@ -393,7 +393,7 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
       const seat = await openSeat(db, member.id);
       const history = await reportHistory(db, member.id);
       const where = member.removed
-        ? 'Removed from the pilot'
+        ? 'Removed for good: not placed in a pod again'
         : seat
           ? `In ${await podLabel(db, seat.podId)}`
           : member.inactive
@@ -403,7 +403,7 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
         content: [
           `**${member.nickname}** is <@${member.userId}>.`,
           where + '.',
-          `Reports about them: ${history.reports}, of which ${history.warnings} led to a warning.`,
+          `Reports about them: ${history.reports}, of which ${history.warnings} led to a warning. Removed from a pod: ${member.removals === 1 ? 'once' : `${member.removals} times`}.`,
         ].join('\n'),
         allowedMentions: { parse: [] },
       });
@@ -424,9 +424,9 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
           return;
         }
       }
-      const removed = await removeFromPilot(guild, db, member.id, new Date());
-      if (!removed && !fromServer) {
-        await interaction.editReply(`**${member.nickname}** has already been removed from their pod.`);
+      const outcome = await removeFromPod(guild, db, member.id, new Date(), { final: fromServer });
+      if (!outcome && !fromServer) {
+        await interaction.editReply(`**${member.nickname}** has already been removed for good.`);
         return;
       }
       const problem = fromServer ? await kickFromServer(guild, member.userId) : null;
@@ -435,7 +435,9 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
           ? `**${member.nickname}** is out of their pod, but still in the server. ${problem}`
           : fromServer
             ? `**${member.nickname}** has been removed from the server. Their seat goes to someone in the waiting room.`
-            : `**${member.nickname}** has been removed from their pod and will not be placed in another. Their seat goes to someone in the waiting room.`,
+            : outcome === 'moved'
+              ? `**${member.nickname}** has been removed from their pod. It is their first removal, so they are in the waiting room and will be placed in a different pod. Their seat goes to someone waiting.`
+              : `**${member.nickname}** has been removed from a pod for the second time and will not be placed in another. Their seat goes to someone in the waiting room.`,
       );
       return;
     }
@@ -459,15 +461,17 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
 
     case 'restore': {
       const member = await memberByNickname(db, guild.id, interaction.options.getString('nickname', true));
-      if (!member?.removed) {
+      if (!member || (!member.removed && member.removals === 0)) {
         await interaction.editReply('Nobody who was removed has that nickname.');
         return;
       }
       const here = await restoreToPilot(guild, db, member);
       await interaction.editReply(
-        here
-          ? `**${member.nickname}** is back in the pilot and waiting for a pod.`
-          : `**${member.nickname}** can take part again. They are not in the server, so they get their rooms when they rejoin.`,
+        !member.removed
+          ? `The removal no longer counts against **${member.nickname}**.`
+          : here
+            ? `**${member.nickname}** is back in the pilot and waiting for a pod.`
+            : `**${member.nickname}** can take part again. They are not in the server, so they get their rooms when they rejoin.`,
       );
       return;
     }

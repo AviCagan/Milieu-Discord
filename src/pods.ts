@@ -31,6 +31,7 @@ import {
   type PlannedPod,
 } from './matching.js';
 import { refreshPodCards } from './podCard.js';
+import { pinging } from './notify.js';
 import { podNumbers, podTitle } from './podNames.js';
 import { seeded } from './random.js';
 import { fetchRoom } from './rooms.js';
@@ -98,7 +99,7 @@ export async function openPods(guild: Guild, db: Db, settings: Settings, seed: n
     for (const mate of await podRoster(db, pod.podId)) {
       const room = await fetchRoom(guild, mate.roomChannelId);
       await room
-        ?.send(INTRODUCTION)
+        ?.send(pinging(mate.userId, INTRODUCTION))
         .catch((error) => console.error(`Pod ${pod.podId}: could not post the introduction:`, error));
     }
   }
@@ -132,6 +133,8 @@ export async function fillOpenSeats(guild: Guild, db: Db, settings: Settings): P
       for (const member of pod.members) {
         for (const other of await blockedWith(db, member.id)) blocked.add(other);
       }
+      // Nor is anyone put back in a pod that staff removed them from.
+      for (const removedId of pod.removed) blocked.add(removedId);
       const newcomer = pickReplacement(pod, waiting, blocked, bonds, pod.free - seat - 1);
       if (!newcomer) break;
       await seatMember(db, pod.podId, newcomer.id);
@@ -143,8 +146,12 @@ export async function fillOpenSeats(guild: Guild, db: Db, settings: Settings): P
       const name = roster.find((mate) => mate.memberId === newcomer.id)?.nickname;
       for (const mate of roster) {
         const room = await fetchRoom(guild, mate.roomChannelId);
-        const text = mate.memberId === newcomer.id ? JOINING : `**${name}** has joined your pod.`;
-        await room?.send({ content: text, allowedMentions: { parse: [] } }).catch(() => undefined);
+        // The newcomer is mentioned, so they are told the moment they have a pod.
+        const message =
+          mate.memberId === newcomer.id
+            ? pinging(mate.userId, JOINING)
+            : { content: `**${name}** has joined your pod.`, allowedMentions: { parse: [] } };
+        await room?.send(message).catch(() => undefined);
       }
     }
   }
@@ -224,10 +231,7 @@ export async function combineShortPods(guild: Guild, db: Db, settings: Settings,
     for (const mate of await podRoster(db, podId)) {
       const room = await fetchRoom(guild, mate.roomChannelId);
       await room
-        ?.send({
-          content: '**Your pod has joined with another.** Say hello to your new pod-mates with a voice note.',
-          allowedMentions: { parse: [] },
-        })
+        ?.send(pinging(mate.userId, '**Your pod has joined with another.** Say hello to your new pod-mates with a voice note.'))
         .catch(() => undefined);
     }
     await notifyStaff(

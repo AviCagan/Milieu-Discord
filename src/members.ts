@@ -1,6 +1,8 @@
 import { PermissionFlagsBits, type Guild, type GuildMember } from 'discord.js';
 import type { Db } from './db/client.js';
 import {
+  REMOVED_BY_STAFF,
+  countRemoval,
   endSeat,
   ensureMember,
   eraseMember,
@@ -21,6 +23,7 @@ import {
 } from './db/store.js';
 import { deskMenu } from './desk.js';
 import { cleanNickname } from './nicknames.js';
+import { tellAtDesk } from './notify.js';
 import { refreshPodCards } from './podCard.js';
 import { settlePods } from './placement.js';
 import { setInactiveRoleFor } from './roles.js';
@@ -65,7 +68,7 @@ export async function ensureRooms(guild: Guild, db: Db, member: Member, note?: s
     // Pinned so the button is always one tap away, however much has been posted since.
     await menu.pin().catch(() => undefined);
   }
-  if (note) await desk.send(note);
+  if (note) await tellAtDesk(guild, db, desk.id, note);
   return made;
 }
 
@@ -173,24 +176,61 @@ export async function kickFromServer(guild: Guild, userId: string): Promise<stri
   }
 }
 
+/** What a removal did: `moved` to a waiting room for a different pod, or `out` for good. */
+export type Removal = 'moved' | 'out';
+
 /**
- * Staff remove someone from their pod: their seat is freed and offered to the waiting room,
- * their pod room goes, and they are not placed in a pod again. They stay in the server, and
- * their front desk stays so they can be told. Returns false if there was no such member to remove.
+ * Staff remove someone from their pod. Their seat is freed and offered to the waiting room.
+ * The first time, they go back to a waiting room and are placed in a different pod, never the
+ * one they were removed from. After that, or with `final`, they are not placed in a pod again:
+ * they stay in the server with only their front desk. Returns what happened, or null if they
+ * were already out for good.
  */
-export async function removeFromPilot(guild: Guild, db: Db, memberId: number, now: Date): Promise<boolean> {
+export async function removeFromPod(
+  guild: Guild,
+  db: Db,
+  memberId: number,
+  now: Date,
+  options: { final?: boolean } = {},
+): Promise<Removal | null> {
   const member = await memberById(db, memberId);
-  if (!member || member.removed) return false;
-  const podId = await endSeat(db, member.id, 'removed by staff');
-  await setRemoved(db, member.id, now);
-  if (member.inactive) await setInactiveRoleFor(guild, db, member.userId, false);
-  if (member.roomChannelId) {
-    forgetWebhook(member.roomChannelId);
-    await deleteRoom(guild, member.roomChannelId);
-    await setRoom(db, member.id, null);
+  if (!member || member.removed) return null;
+  const podId = await endSeat(db, member.id, REMOVED_BY_STAFF);
+  const removals = await countRemoval(db, member.id);
+  const outcome: Removal = options.final || removals > 1 ? 'out' : 'moved';
+
+  if (outcome === 'out') {
+    await setRemoved(db, member.id, now);
+    if (member.inactive) await setInactiveRoleFor(guild, db, member.userId, false);
+    if (member.roomChannelId) {
+      forgetWebhook(member.roomChannelId);
+      await deleteRoom(guild, member.roomChannelId);
+      await setRoom(db, member.id, null);
+    }
+    await tellAtDesk(
+      guild,
+      db,
+      member.deskChannelId,
+      removals > 1
+        ? 'Staff have removed you from a pod for the second time. You will not be placed in a pod again.'
+        : 'Staff have removed you from your pod. You will not be placed in a pod again.',
+    );
+  } else if (podId !== undefined) {
+    // Their old room goes with its notes, and a waiting room takes its place.
+    await resetPodRoom(
+      guild,
+      db,
+      member.id,
+      'Staff have removed you from your pod. You will be placed in a different one. If it happens again, you will not be placed in a pod.',
+    );
+  } else {
+    await tellAtDesk(
+      guild,
+      db,
+      member.deskChannelId,
+      'Staff have upheld a report about you. If it happens again, you will not be placed in a pod.',
+    );
   }
-  const desk = await fetchRoom(guild, member.deskChannelId);
-  await desk?.send('Staff have removed you from your pod. You will not be placed in a pod again.').catch(() => undefined);
 
   if (podId !== undefined) {
     const { settings } = await getGuildSettings(db, guild.id);
@@ -203,7 +243,7 @@ export async function removeFromPilot(guild: Guild, db: Db, memberId: number, no
     }
   }
   await settlePods(guild, db);
-  return true;
+  return outcome;
 }
 
 /**
@@ -250,15 +290,22 @@ export async function eraseFromPilot(guild: Guild, db: Db, member: Member): Prom
 }
 
 /**
- * Undo a removal: the member can take part again. If they are still in the server they get a
- * waiting room straight away; if they were removed from the server they get one when they rejoin.
- * Returns whether they are in the server now.
+ * Undo a removal: it no longer counts, and the member can be placed again. If they are in the
+ * server and have no room they get a waiting room straight away; if they were removed from the
+ * server they get one when they rejoin. Returns whether they are in the server now.
  */
 export async function restoreToPilot(guild: Guild, db: Db, member: Member): Promise<boolean> {
   await setRemoved(db, member.id, null);
+  // The removal being undone no longer counts against them.
+  await countRemoval(db, member.id, -1);
+  const here = await guild.members.fetch(member.userId).catch(() => null);
+  // Someone who was only moved to a different pod carries on where they are, with a clean record.
+  if (!member.removed) {
+    if (here) await tellAtDesk(guild, db, member.deskChannelId, 'Staff have taken a removal off your record.');
+    return here !== null;
+  }
   // Someone removed while marked inactive comes back ready to be placed, not needing "I'm back".
   await setInactive(db, member.id, null);
-  const here = await guild.members.fetch(member.userId).catch(() => null);
   if (!here) return false;
   await ensureRooms(
     guild,
@@ -298,12 +345,11 @@ export async function renameMember(
   } else {
     await refreshWaitingRooms(guild, db);
   }
-  const desk = await fetchRoom(guild, member.deskChannelId);
-  await desk
-    ?.send({
-      content: `Staff have changed your nickname to **${name.nickname}**. This is the name your pod sees from now on.`,
-      allowedMentions: { parse: [] },
-    })
-    .catch(() => undefined);
+  await tellAtDesk(
+    guild,
+    db,
+    member.deskChannelId,
+    `Staff have changed your nickname to **${name.nickname}**. This is the name your pod sees from now on.`,
+  );
   return name;
 }

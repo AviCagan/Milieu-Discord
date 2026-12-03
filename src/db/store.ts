@@ -20,8 +20,10 @@ export interface Member {
   signedUp: boolean;
   /** Moved out of their pod for going quiet, and not placed again until they say they are back. */
   inactive: boolean;
-  /** Removed from the pilot by staff. */
+  /** Removed by staff for good: not placed in a pod again. */
   removed: boolean;
+  /** How many times staff have removed them from a pod. */
+  removals: number;
   /**
    * The nicknames offered to them while they sign up, one list per round. The last is the one
    * they are choosing from; it is empty once they have signed up.
@@ -44,6 +46,7 @@ interface MemberRow extends Row {
   signed_up_at: Date | null;
   inactive_since: Date | null;
   removed_at: Date | null;
+  removals: number;
   nickname_offers: unknown;
 }
 
@@ -62,6 +65,7 @@ const toMember = (row: MemberRow): Member => ({
   signedUp: row.signed_up_at !== null,
   inactive: row.inactive_since !== null,
   removed: row.removed_at !== null,
+  removals: row.removals,
   nicknameOffers: Array.isArray(row.nickname_offers)
     ? row.nickname_offers.filter((round): round is string[] => Array.isArray(round) && round.every((name) => typeof name === 'string'))
     : [],
@@ -362,6 +366,18 @@ export async function setInactive(db: Db, memberId: number, since: Date | null):
   await db.query('update members set inactive_since = $2 where id = $1', [memberId, since]);
 }
 
+/** Why a seat ended when staff took someone out of a pod. They are not seated in that pod again. */
+export const REMOVED_BY_STAFF = 'removed by staff';
+
+/** Count one more removal from a pod, or with -1 take one back. Returns the new count. */
+export async function countRemoval(db: Db, memberId: number, change: 1 | -1 = 1): Promise<number> {
+  const [row] = await db.query<{ removals: number }>(
+    'update members set removals = greatest(removals + $2, 0) where id = $1 returning removals',
+    [memberId, change],
+  );
+  return row?.removals ?? 0;
+}
+
 /** Mark a member as removed by staff, or with null, let them take part again. */
 export async function setRemoved(db: Db, memberId: number, at: Date | null): Promise<void> {
   await db.query('update members set removed_at = $2 where id = $1', [memberId, at]);
@@ -633,6 +649,8 @@ export interface PodWithSpace {
   free: number;
   /** Who is seated now, as the matcher sees them. */
   members: { id: number; gender: Gender; ageBand: number; interests: string[] }[];
+  /** People staff removed from this pod, who are not to be seated in it again. */
+  removed: number[];
 }
 
 /** Open pods that have fewer members than seats, oldest pod first. */
@@ -657,12 +675,17 @@ export async function podsWithSpace(db: Db, guildId: string): Promise<PodWithSpa
       ageBand: seat.age_band,
       interests: seat.interests,
     }));
+    const removed = await db.query<{ member_id: number }>('select distinct member_id from seats where pod_id = $1 and left_reason = $2', [
+      pod.id,
+      REMOVED_BY_STAFF,
+    ]);
     result.push({
       podId: pod.id,
       genderRecipe: pod.gender_recipe,
       ageRecipe: pod.age_recipe,
       free: pod.size - members.length,
       members,
+      removed: removed.map((row) => row.member_id),
     });
   }
   return result;
@@ -1158,7 +1181,8 @@ export async function settleReport(
 ): Promise<boolean> {
   const from = status === 'warned' ? `('open')` : `('open', 'warned')`;
   const rows = await db.query(
-    `update member_reports set status = $2, handled_by = $3, handled_at = $4
+    `update member_reports set status = $2, handled_by = $3, handled_at = $4,
+       warned_at = case when $2 = 'warned' then $4 else warned_at end
      where id = $1 and status in ${from} returning id`,
     [reportId, status, handledBy, now],
   );
@@ -1175,11 +1199,36 @@ export async function reportHistory(
   beforeReportId: number | null = null,
 ): Promise<{ reports: number; warnings: number }> {
   const [row] = await db.query<{ reports: number; warnings: number }>(
-    `select count(*)::int as reports, count(*) filter (where status = 'warned')::int as warnings
+    `select count(*)::int as reports, count(warned_at)::int as warnings
      from member_reports where reported_id = $1 and ($2::int is null or id < $2::int)`,
     [memberId, beforeReportId],
   );
   return { reports: row?.reports ?? 0, warnings: row?.warnings ?? 0 };
+}
+
+export interface PastReport {
+  reportId: number;
+  status: ReportStatus;
+  /** Whether it led to a warning, even if it was settled another way afterwards. */
+  warned: boolean;
+  details: string;
+  createdAt: Date;
+}
+
+/** The reports made about a member before this one, newest first, so staff can see what came before. */
+export async function earlierReports(db: Db, memberId: number, beforeReportId: number, limit: number): Promise<PastReport[]> {
+  const rows = await db.query<{ id: number; status: ReportStatus; warned_at: Date | null; details: string; created_at: Date | string }>(
+    `select id, status, warned_at, details, created_at from member_reports
+     where reported_id = $1 and id < $2 order by id desc limit ${Number(limit)}`,
+    [memberId, beforeReportId],
+  );
+  return rows.map((row) => ({
+    reportId: row.id,
+    status: row.status,
+    warned: row.warned_at !== null,
+    details: row.details,
+    createdAt: new Date(row.created_at),
+  }));
 }
 
 export interface HeardNote {

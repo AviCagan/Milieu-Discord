@@ -34,12 +34,13 @@ Each member uses two channels, and Discord allows 500 a server, so one server ho
 - **Quiet members.** A member is nudged at their front desk after two and three days without a note. After five days they are moved out of the pod into a waiting room and given the `inactive` role, and their seat is offered to someone waiting. Pressing **I'm back** there lifts the role and puts them in line for a seat again.
 - **Combining pods.** When pods have lost members and nobody is waiting to fill the seats, pods whose members add up to exactly one full pod are joined into a new pod with a new name. Everyone keeps their room. Pods are not joined if the result would break the balance rule or put two people together who have a block between them.
 - **Check-ins.** Each member gets a five-question check-in at their front desk every week: how active the pod is, whether they are enjoying it, whether they are making meaningful connections, whether they feel comfortable, and how often they felt lonely. Anyone who has not answered a day later is reminded once. Two weeks in, each member is also asked which pod-mates they would most like to stay with; two people who pick each other are kept together where the seats allow if they are ever placed again. Loneliness is also asked at sign-up and in the exit survey, in the same words, so the three can be compared. Staff can post an exit survey.
-- **Reports.** A member presses **Report a member** at their front desk, picks the pod-mate, picks which of that person's recent voice notes it is about (or none), and can add a few words. The report appears in the staff-only `reports` channel with a copy of the voice note and four buttons: **Warn** sends the member a private warning, **Remove from pod** takes them out of their pod for good and offers the seat to someone waiting, **Remove from server** does that and removes them from the Discord server, and **Dismiss** closes it. The reporter is told it was reviewed. The pod is never told who reported or why; if the member is removed, their pod-mates see only that they are no longer in the pod.
+- **Reports.** A member presses **Report a member** at their front desk, picks the pod-mate, picks which of that person's recent voice notes it is about (or none), and can add a few words. The report appears in the staff-only `reports` channel with a copy of the voice note, and the staff channel gets a pointer to it. If the person has been reported before, both say so: how many earlier reports, how many warnings, whether they have been removed from a pod, and each earlier report with how it ended. Four buttons sit under the report. **Warn** sends the member a private warning. **Remove from pod** takes them out of their pod and offers the seat to someone waiting: the first time they are placed in a different pod, never the one they left and never with the person who reported them; the second time they are not placed again. **Remove from server** removes them for good and from the Discord server. **Dismiss** closes it. The reporter is told it was reviewed. The pod is never told who reported or why; if the member is removed, their pod-mates see only that they are no longer in the pod.
 - **Mute.** Reacting to a note with 🔇 stops notes passing between the two members, and taking the reaction off lets them pass again. The pod is not told; staff are. While a mute stands, the two are never placed in the same pod again.
 - **Staff tools.** Sign-ups, blocks, moves and new or combined pods are announced in the staff channel, a digest of each pod's activity and check-ins is posted daily, and settings are changed from Discord. `/pilot export` hands staff everything recorded as two spreadsheets.
+- **Notifications.** Everything the bot posts at a member's front desk starts by @mentioning them, so Discord notifies them whatever their notification settings: warnings, check-ins, reminders, nudges and notices. So do the messages in their room when their pod opens, when they join one, and when two pods combine. Prompts and pod-mates' voice notes do not mention anyone.
 - **Privacy line.** Wherever the bot asks a member about themselves, it says: "What you share is private and is only used to improve the experience." The wording is in `src/wording.ts`.
 
-Someone removed from their pod stays in the Discord server but has no pod room, is not placed in another pod and cannot sign up again. Someone removed from the server can come back with an invite link, but gets no rooms and cannot sign up; ban them in Discord to keep them out. `/pilot restore` undoes either.
+Someone removed from a pod for the second time stays in the Discord server but has no pod room, is not placed again and cannot sign up again. Someone removed from the server can come back with an invite link, but gets no rooms and cannot sign up; ban them in Discord to keep them out. `/pilot restore` takes one removal back.
 
 The `inactive` role is an ordinary Discord role, so it shows on that person's profile to anyone who opens it.
 
@@ -117,10 +118,10 @@ Only administrators can use these.
 | `/pilot export` | Downloads two spreadsheets: every form a member filled in, and every member with their pod, status and voice-note totals. Members appear under nicknames only |
 | `/pilot exit-survey` | Posts the end-of-pilot survey at every seated member's front desk |
 | `/pilot close-pod` | Closes a pod, named by its number. Its members go back to waiting rooms and are placed again automatically, but never as the same group: a new pod needs at least one person from outside the closed one |
-| `/pilot who` | Looks up a nickname: the account behind it, where they are, and reports about them |
-| `/pilot remove` | Removes a member from their pod without a report. Set `from_server` to remove them from the server too |
+| `/pilot who` | Looks up a nickname: the account behind it, where they are, reports and warnings, and how often they have been removed from a pod |
+| `/pilot remove` | Removes a member from their pod without a report, with the same rule: a different pod the first time, no pod the second. Set `from_server` to remove them for good and from the server |
 | `/pilot rename` | Gives a member a different nickname, typed by staff. It is refused if it is offensive, taken, or the member's Discord name. Notes already sent keep the old name |
-| `/pilot restore` | Undoes a removal, so the member can be placed in a pod again |
+| `/pilot restore` | Takes one removal back: it no longer counts, and someone who was out for good can be placed again |
 | `/pilot unblock` | Lifts a block between two members |
 | `/pilot reset` | Starts the pilot again. See below |
 | `/pilot erase` | Erases a member's personal data for good: their rooms, their voice notes in other rooms, their form and survey answers, and the link to their account |
@@ -174,6 +175,7 @@ The tests use an in-process Postgres, so nothing needs installing. To run them a
 | `src/rooms.ts` | Creating each kind of channel with the right permissions |
 | `src/intake.ts` | The sign-up button, the form, the picture choice and the nickname choice |
 | `src/desk.ts` | The front desk |
+| `src/notify.ts` | Posting to a member with an @mention, so they are notified |
 | `src/reports.ts` | Reporting a member, and the buttons staff settle a report with |
 | `src/matching.ts` | Placing people into pods, and choosing who takes a freed seat |
 | `src/pods.ts` | Opening the pods the matcher planned, filling freed seats and combining pods |

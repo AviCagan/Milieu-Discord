@@ -15,8 +15,10 @@ import {
 } from '../src/checkins.js';
 import type { Db } from '../src/db/client.js';
 import {
+  blockedWith,
   closePod,
   counts,
+  endSeat,
   getReport,
   keepPickSummaries,
   latestCheckins,
@@ -25,11 +27,12 @@ import {
   openSeat,
   podRoster,
   removeBlocks,
+  setInactive,
   waitingMembers,
 } from '../src/db/store.js';
 import { DESK_REPORT } from '../src/desk.js';
 import { buildExport } from '../src/export.js';
-import { eraseFromPilot, handleJoin, handleLeave, resetPodRoom, restoreToPilot } from '../src/members.js';
+import { eraseFromPilot, handleJoin, handleLeave, removeFromPod, resetPodRoom, restoreToPilot } from '../src/members.js';
 import { settlePods } from '../src/placement.js';
 import { avatarUrl } from '../src/nicknames.js';
 import { handleRoomMessage } from '../src/relay.js';
@@ -282,7 +285,9 @@ test('reporting asks which member, then which of their voice notes, then for a f
     voiceNote: true,
   });
 
-  assert.doesNotMatch(allPosts(stage.staff), /Report/, 'reports go to their own channel, not the general staff one');
+  // The staff channel gets a pointer to it, without the details.
+  assert.equal(lastPost(stage.staff), `**New report #${firstReport}** about **Blue Heron** is in <#${stage.reports.id}>.`);
+  assert.doesNotMatch(allPosts(stage.staff), /Kept talking/);
   assert.doesNotMatch(allPosts(await podRoomOf(stage, 'b')), /reported|Kept talking/, 'the person reported is not told');
   assert.doesNotMatch(allPosts(await deskOf(stage, 'b')), /reported|Kept talking/);
   assert.doesNotMatch(allPosts(await deskOf(stage, 'a')), /Kept talking/, 'and the words are not kept in the room');
@@ -294,7 +299,16 @@ test('a report can be made without a note or any words, but only about a current
   assert.equal(await reportCount(), 2);
   secondReport = firstReport + 1;
   const card = await cardOf(secondReport);
-  assert.match(card.content, /reported \*\*Blue Heron\*\*\.\nNo particular message was chosen\.\nBefore this: 1 earlier report about them, 0 warnings\./);
+  const today = new Date().toISOString().slice(0, 10);
+  // A second report about the same person shows what came before, on the card and in the staff channel.
+  assert.ok(
+    card.content.endsWith(
+      `reported **Blue Heron**.\nNo particular message was chosen.\n**Before this:** 1 earlier report · 0 warnings\n` +
+        `- #${firstReport} · ${today} · Open · "Kept talking over everyone. It felt hostile."`,
+    ),
+    card.content,
+  );
+  assert.match(lastPost(stage.staff), /New report #\d+\*\* about \*\*Blue Heron\*\* is in <#\d+>\. They have a history: 1 earlier report · 0 warnings\./);
   assert.equal(stage.reports.visible.at(-1)?.id, card.id, 'no voice note follows it');
 
   assert.match(await reportForm('a', await idOf('z'), 'none', 'x'), /nobody to report/);
@@ -314,7 +328,7 @@ test('only staff can settle a report, and a warning reaches the member privately
   const card = await cardOf(firstReport);
   assert.match(card.content, new RegExp(`^\\*\\*Report #${firstReport}\\*\\* · Warned by <@admin>`));
   assert.deepEqual(card.buttons, ['Remove from pod', 'Remove from server', 'Dismiss'], 'a warned member can still be removed on the same report');
-  assert.match(lastPost(await deskOf(stage, 'b')), /A note from staff.*Another report may mean losing your place/s);
+  assert.match(lastPost(await deskOf(stage, 'b')), /^<@b> \*\*A note from staff\.\*\*.*Another report may mean losing your place/s, 'they are mentioned, so Discord notifies them');
   assert.doesNotMatch(allPosts(await podRoomOf(stage, 'b')), /note from staff/, 'the warning is not put in the pod room');
   assert.match(lastPost(await deskOf(stage, 'a')), /Staff have reviewed your report and acted on it/);
   assert.match(await settle('admin', firstReport, 'warn'), /already been settled/);
@@ -338,6 +352,7 @@ test('a check-in goes to each front desk once the pod enters a new week, and onl
     const post = (await deskOf(stage, userId)).visible.at(-1);
     assert.match(post?.content ?? '', /Week 1 check-in\.\*\* Five quick questions about your week\. What you share is private and is only used to improve the experience\./);
     assert.deepEqual(post?.buttons, ['Check in']);
+    assert.ok(post?.content.startsWith(`<@${userId}> `), 'each person is mentioned, so Discord notifies them');
   }
   assert.doesNotMatch(allPosts(await deskOf(stage, 'z')), /Week \d+ check-in/, 'nobody in a waiting room is asked');
   const posts = (await deskOf(stage, 'a')).visible.length;
@@ -517,32 +532,69 @@ test('muting stops notes passing between two members in both directions, and tak
   assert.equal(await count('c'), muted + 1);
 });
 
-test('removing a member from their pod frees the seat for someone waiting, and they are not placed again', async () => {
+test('a first removal moves the member to a different pod, and the seat goes to someone waiting', async () => {
   const blue = await idOf('b');
   const oldRoom = await podRoomOf(stage, 'b');
   await reportForm('c', blue, 'none', 'Still at it.');
   const reportId = secondReport + 2;
-  assert.match((await cardOf(reportId)).content, /Before this: 3 earlier reports about them, 1 warning\./);
+  // Staff see the history before deciding: the counts, then each earlier report with how it ended.
+  const before = (await cardOf(reportId)).content;
+  assert.match(before, /\*\*Before this:\*\* 3 earlier reports · 1 warning\n- #\d+ · [\d-]+ · Open\n- #\d+ · [\d-]+ · Dismissed\n- #\d+ · [\d-]+ · Warned · "Kept talking/);
+  assert.match(lastPost(stage.staff), /They have a history: 3 earlier reports · 1 warning\./);
   assert.match((await cardOf(firstReport)).content, /This is the first report about them\./, 'later reports do not change an earlier card');
 
   assert.equal(await settle('admin', reportId, 'remove'), '');
   const card = await cardOf(reportId);
   assert.match(card.content, /· Removed from their pod by <@admin>/);
+  assert.match(card.content, /This was their first removal, so they are back in the waiting room and will be placed in a different pod\./);
   assert.deepEqual(card.buttons, []);
 
+  // They get a waiting room in place of the pod room, and are told at their front desk.
   assert.equal(oldRoom.deleted, true);
-  assert.equal((await memberByUser(db, server.id, 'b'))?.roomChannelId, null, 'no waiting room is made for them');
-  assert.match(lastPost(await deskOf(stage, 'b')), /Staff have removed you from your pod/);
+  assert.equal((await podRoomOf(stage, 'b')).name, 'waiting-room');
+  assert.match(lastPost(await deskOf(stage, 'b')), /^<@b> Staff have removed you from your pod\. You will be placed in a different one\./);
   assert.deepEqual(server.kicked, [], 'they stay in the server');
+  assert.deepEqual([(await memberByUser(db, server.id, 'b'))?.removed, (await memberByUser(db, server.id, 'b'))?.removals], [false, 1]);
   assert.match(lastPost(await deskOf(stage, 'c')), /Staff have reviewed your report and acted on it/);
 
-  // The seat goes straight to the person in the waiting room.
+  // The seat goes straight to the person who was already waiting.
   assert.deepEqual(await nicknames(), ['Amber Fox', 'Coral Finch', 'Zinc Lynx']);
   const room = await podRoomOf(stage, 'a');
   assert.match(allPosts(room), /\*\*Blue Heron\*\* is no longer in your pod\./);
   assert.match(lastPost(room), /\*\*Zinc Lynx\*\* has joined your pod/);
   assert.doesNotMatch(podCard(room)?.content ?? '', /Blue Heron/);
-  assert.match(lastPost(await podRoomOf(stage, 'z')), /Welcome to your pod\./);
+  assert.match(lastPost(await podRoomOf(stage, 'z')), /^<@z> \*\*Welcome to your pod\.\*\*/);
+  assert.deepEqual(await counts(db, server.id), { signedUp: 4, waiting: 1, seated: 3, pods: 1 });
+});
+
+test('someone removed from a pod is never put back in it, nor placed with the person who reported them', async () => {
+  const blue = await idOf('b');
+  // The reporter and the reported are kept apart from now on.
+  assert.deepEqual([...(await blockedWith(db, blue))], [await idOf('c')]);
+
+  // A seat frees up in the pod they were removed from. They are the only one waiting, and still do not get it.
+  const zinc = await idOf('z');
+  await endSeat(db, zinc, 'left');
+  await setInactive(db, zinc, new Date());
+  await settlePods(guild, db);
+  assert.deepEqual(await nicknames(), ['Amber Fox', 'Coral Finch']);
+  assert.equal(await openSeat(db, blue), undefined);
+
+  // Anyone else who is waiting does get it.
+  await setInactive(db, zinc, null);
+  await settlePods(guild, db);
+  assert.deepEqual(await nicknames(), ['Amber Fox', 'Coral Finch', 'Zinc Lynx']);
+});
+
+test('a second removal is final: no pod room, and no signing up again', async () => {
+  const blue = await idOf('b');
+  const waitingRoom = await podRoomOf(stage, 'b');
+  assert.equal(await removeFromPod(guild, db, blue, new Date()), 'out');
+  assert.equal(waitingRoom.deleted, true);
+  const member = await memberByUser(db, server.id, 'b');
+  assert.deepEqual([member?.removed, member?.removals, member?.roomChannelId], [true, 2, null]);
+  assert.match(lastPost(await deskOf(stage, 'b')), /^<@b> Staff have removed you from a pod for the second time\. You will not be placed in a pod again\./);
+  assert.equal(await removeFromPod(guild, db, blue, new Date()), null, 'there is nothing more to remove');
 
   assert.deepEqual(await counts(db, server.id), { signedUp: 3, waiting: 0, seated: 3, pods: 1 });
   assert.match(await signUp(stage, 'b', { nickname: 'Blue Again', gender: 'man' }), /removed you from the pilot, so you cannot sign up again/);

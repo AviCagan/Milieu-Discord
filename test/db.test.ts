@@ -20,6 +20,8 @@ import {
   anyBlockAmong,
   blockedWith,
   combinePods,
+  countRemoval,
+  earlierReports,
   eraseMember,
   getReport,
   hasLaunched,
@@ -373,8 +375,23 @@ test('a report is opened, warned at most once, then removed or dismissed, and ea
   const second = await addReport(db, { reporterId: a.id, reportedId: b.id, podId: pod.podId, noteId: null, details: '' });
   assert.equal(await settleReport(db, second.reportId, 'dismissed', 'staff-1', now), true);
   assert.equal(await settleReport(db, second.reportId, 'warned', 'staff-1', now), false, 'a dismissal is final');
-  assert.deepEqual(await reportHistory(db, b.id), { reports: 2, warnings: 0 });
+  // The warning stays on the member's record, even though that report went on to a removal.
+  assert.deepEqual(await reportHistory(db, b.id), { reports: 2, warnings: 1 });
   assert.deepEqual(await reportHistory(db, a.id), { reports: 0, warnings: 0 });
+  assert.deepEqual(
+    (await earlierReports(db, b.id, second.reportId + 1, 5)).map((past) => [past.reportId, past.status, past.warned, past.details]),
+    [
+      [second.reportId, 'dismissed', false, ''],
+      [report.reportId, 'removed', true, 'Rude.'],
+    ],
+  );
+  assert.deepEqual(await earlierReports(db, b.id, report.reportId, 5), [], 'nothing came before the first');
+
+  // Removals are counted, and one can be taken back.
+  assert.equal(await countRemoval(db, b.id), 1);
+  assert.equal(await countRemoval(db, b.id), 2);
+  assert.equal(await countRemoval(db, b.id, -1), 1);
+  assert.equal((await memberById(db, b.id))?.removals, 1);
 });
 
 test("the notes offered when reporting are the named person's, newest first, as heard in the reporter's room", async () => {

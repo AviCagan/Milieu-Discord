@@ -14,6 +14,7 @@ import {
   type SeatActivity,
 } from './db/store.js';
 import { resetPodRoom } from './members.js';
+import { tellAtDesk } from './notify.js';
 import { settlePods } from './placement.js';
 import { refreshPodCards } from './podCard.js';
 import { setInactiveRoleFor } from './roles.js';
@@ -42,11 +43,10 @@ const NUDGES: readonly (readonly string[])[] = [
 ];
 
 async function sendNudge(guild: Guild, db: Db, seat: SeatActivity, level: 1 | 2): Promise<void> {
-  const desk = await fetchRoom(guild, seat.deskChannelId);
   const options = NUDGES[level - 1] ?? [];
   const text = options[seat.seatId % options.length];
-  // Nudges go to the member's front desk, where only they see them.
-  if (desk && text) await desk.send(text);
+  // Nudges go to the member's front desk, where only they see them, with a mention so they are notified.
+  if (text) await tellAtDesk(guild, db, seat.deskChannelId, text);
   await setNudgesSent(db, seat.seatId, level);
 }
 

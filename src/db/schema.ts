@@ -268,6 +268,17 @@ const MIGRATIONS: { name: string; statements: string[] }[] = [
       `create unique index pods_open_name on pods (guild_id, lower(name)) where closed_at is null`,
     ],
   },
+  {
+    name: '012_second_chance_and_history',
+    statements: [
+      // How many times staff have removed this member from a pod. The first time they are placed
+      // in a different pod; after that they are not placed again.
+      `alter table members add column removals smallint not null default 0`,
+      // When a report led to a warning, kept even if the report is later settled another way.
+      `alter table member_reports add column warned_at timestamptz`,
+      `update member_reports set warned_at = handled_at where status = 'warned'`,
+    ],
+  },
 ];
 
 export async function migrate(db: Db): Promise<string[]> {

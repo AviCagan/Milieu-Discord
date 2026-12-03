@@ -16,7 +16,9 @@ import {
 } from 'discord.js';
 import type { Db } from './db/client.js';
 import {
+  addBlock,
   addReport,
+  earlierReports,
   getGuildSettings,
   getReport,
   memberById,
@@ -30,7 +32,8 @@ import {
   type ReportStatus,
 } from './db/store.js';
 import { deskOwner } from './desk.js';
-import { kickFromServer, kickProblem, removeFromPilot } from './members.js';
+import { kickFromServer, kickProblem, removeFromPod } from './members.js';
+import { tellAtDesk } from './notify.js';
 import { avatarUrl } from './nicknames.js';
 import { podTitle } from './podNames.js';
 import { fetchRoom } from './rooms.js';
@@ -166,23 +169,57 @@ function actionButtons(report: Report) {
 }
 
 /** The report as staff see it in the reports channel. */
+/** "1 earlier report", "2 warnings": a count with its word. */
+const counted = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`;
+
+/** What staff should know about a member's past before acting: counts, in one line. Empty if there is nothing. */
+function historyLine(history: { reports: number; warnings: number }, removals: number): string {
+  if (history.reports === 0 && removals === 0) return '';
+  return [
+    counted(history.reports, 'earlier report'),
+    counted(history.warnings, 'warning'),
+    ...(removals > 0 ? [`removed from a pod ${removals === 1 ? 'once' : `${removals} times`}`] : []),
+  ].join(' · ');
+}
+
+// How many earlier reports are listed on a card, and how much of each one's words.
+const PAST_SHOWN = 5;
+const PAST_WORDS = 80;
+
 async function reportCard(db: Db, report: Report) {
-  const [reporter, reported, name, history] = await Promise.all([
+  const [reporter, reported, name, history, past] = await Promise.all([
     memberById(db, report.reporterId),
     memberById(db, report.reportedId),
     podName(db, report.podId),
     reportHistory(db, report.reportedId, report.reportId),
+    earlierReports(db, report.reportedId, report.reportId, PAST_SHOWN),
   ]);
-  const earlier = history.reports;
+  const before = historyLine(history, reported?.removals ?? 0);
+  const outcome =
+    report.status === 'removed'
+      ? reported?.removed
+        ? 'They had been removed from a pod before, so they will not be placed in a pod again.'
+        : 'This was their first removal, so they are back in the waiting room and will be placed in a different pod.'
+      : null;
   const lines = [
     `**Report #${report.reportId}** · ${STATUS_WORDS[report.status]}${report.handledBy ? ` by <@${report.handledBy}>` : ''}`,
     podTitle(name),
     `**${reporter?.nickname ?? 'A member'}** reported **${reported?.nickname ?? 'a member'}**.`,
     ...(report.details ? [`> ${report.details.replace(/\n/g, '\n> ')}`] : []),
     report.noteId ? 'The voice note it is about is posted below.' : 'No particular message was chosen.',
-    earlier > 0
-      ? `Before this: ${earlier} earlier report${earlier === 1 ? '' : 's'} about them, ${history.warnings} warning${history.warnings === 1 ? '' : 's'}.`
-      : 'This is the first report about them.',
+    ...(outcome ? [outcome] : []),
+    // What came before is on the card itself, so nobody has to go looking for it.
+    ...(before
+      ? [
+          `**Before this:** ${before}`,
+          ...past.map((earlier) => {
+            const words = earlier.details.replace(/\s+/g, ' ').trim();
+            const quoted = words ? ` · "${words.length > PAST_WORDS ? `${words.slice(0, PAST_WORDS)}…` : words}"` : '';
+            const result = earlier.warned && earlier.status !== 'warned' ? `Warned, then ${STATUS_WORDS[earlier.status].toLowerCase()}` : STATUS_WORDS[earlier.status];
+            return `- #${earlier.reportId} · ${earlier.createdAt.toISOString().slice(0, 10)} · ${result}${quoted}`;
+          }),
+        ]
+      : ['This is the first report about them.']),
   ];
   return { content: lines.join('\n'), components: actionButtons(report), allowedMentions: { parse: [] } };
 }
@@ -228,6 +265,14 @@ export async function handleReportForm(interaction: ModalSubmitInteraction<'cach
   }
   const card = await channel.send(await reportCard(db, report));
   await setReportCard(db, report.reportId, card.id);
+  // The staff channel gets a pointer, and is told at once if this person has a history.
+  const before = historyLine(await reportHistory(db, reportedId, report.reportId), (await memberById(db, reportedId))?.removals ?? 0);
+  await notifyStaff(
+    guild,
+    db,
+    `**New report #${report.reportId}** about **${reported.nickname}** is in <#${channel.id}>.` +
+      (before ? ` They have a history: ${before}.` : ''),
+  );
 
   if (!note) return;
   // The audio is copied into the reports channel, so it is still there if the pod's rooms go.
@@ -256,10 +301,10 @@ const WARNING =
   '**A note from staff.** Someone in your pod reported your behaviour, and staff agree it broke the rules. ' +
   'Please read the rules again. Another report may mean losing your place.';
 
-async function tellAtDesk(guild: Guild, db: Db, memberId: number, text: string): Promise<void> {
+/** Tell a member something at their front desk, with a mention so they are notified. */
+async function tellMember(guild: Guild, db: Db, memberId: number, text: string): Promise<void> {
   const member = await memberById(db, memberId);
-  const desk = await fetchRoom(guild, member?.deskChannelId ?? null);
-  await desk?.send(text).catch(() => undefined);
+  await tellAtDesk(guild, db, member?.deskChannelId ?? null, text);
 }
 
 /** Staff pressed Warn, Remove from pod, Remove from server or Dismiss on a report. */
@@ -290,9 +335,13 @@ export async function handleReportAction(interaction: ButtonInteraction<'cached'
   const report = await getReport(db, reportId);
   if (!report) return;
 
-  if (status === 'warned') await tellAtDesk(guild, db, report.reportedId, WARNING);
-  if (status === 'removed' || status === 'kicked') await removeFromPilot(guild, db, report.reportedId, now);
-  await tellAtDesk(guild, db, report.reporterId, REPORTER_TOLD[status]);
+  if (status === 'warned') await tellMember(guild, db, report.reportedId, WARNING);
+  if (status === 'removed' || status === 'kicked') {
+    // The two are kept apart from now on: never placed in the same pod, and never hearing each other.
+    await addBlock(db, report.reporterId, report.reportedId);
+    await removeFromPod(guild, db, report.reportedId, now, { final: status === 'kicked' });
+  }
+  await tellMember(guild, db, report.reporterId, REPORTER_TOLD[status]);
   await interaction.editReply(await reportCard(db, report));
   if (status === 'kicked' && reported) {
     const problem = await kickFromServer(guild, reported.userId);
