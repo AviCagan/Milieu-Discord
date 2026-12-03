@@ -13,6 +13,17 @@ export interface Posted {
   pinned: boolean;
   deleted: boolean;
   reactions: string[];
+  /** The labels of the buttons under the message. */
+  buttons: string[];
+}
+
+/** The labels of the buttons in a message's rows of components. */
+export function buttonLabels(components: unknown): string[] {
+  if (!Array.isArray(components)) return [];
+  return components.flatMap((row: { toJSON?: () => unknown }) => {
+    const plain = (row.toJSON ? row.toJSON() : row) as { components?: { type: number; label?: string }[] };
+    return (plain.components ?? []).flatMap((part) => (part.type === 2 && part.label ? [part.label] : []));
+  });
 }
 
 let nextId = 1000;
@@ -40,8 +51,8 @@ export class FakeRoom {
     readonly type: ChannelType = ChannelType.GuildText,
   ) {}
 
-  private post(content: string, via?: Posted['via']): Posted {
-    const posted: Posted = { id: newId(), content, pinned: false, deleted: false, reactions: [], ...(via ? { via } : {}) };
+  private post(content: string, via?: Posted['via'], buttons: string[] = []): Posted {
+    const posted: Posted = { id: newId(), content, pinned: false, deleted: false, reactions: [], buttons, ...(via ? { via } : {}) };
     this.posts.push(posted);
     return posted;
   }
@@ -59,14 +70,17 @@ export class FakeRoom {
     return this.posts.filter((posted) => !posted.deleted);
   }
 
-  send = async (message: string | { content?: string }) =>
-    this.handle(this.post(typeof message === 'string' ? message : (message.content ?? '')));
+  send = async (message: string | { content?: string; components?: unknown }) =>
+    typeof message === 'string'
+      ? this.handle(this.post(message))
+      : this.handle(this.post(message.content ?? '', undefined, buttonLabels(message.components)));
 
   messages = {
-    edit: async (id: string, message: { content: string }) => {
+    edit: async (id: string, message: { content: string; components?: unknown }) => {
       const posted = this.posts.find((candidate) => candidate.id === id && !candidate.deleted);
       if (!posted) throw new Error('Unknown Message');
       posted.content = message.content;
+      if (message.components !== undefined) posted.buttons = buttonLabels(message.components);
       return this.handle(posted);
     },
     delete: async (id: string) => {
@@ -77,6 +91,19 @@ export class FakeRoom {
       this.posts.find((candidate) => candidate.id === id)?.reactions.push(emoji);
     },
     fetch: async (query: string | { limit: number }) => {
+      // A relayed voice note can be fetched again by id, as when staff are sent the note a report is about.
+      const relayed = typeof query === 'string' ? this.posts.find((posted) => posted.id === query && !posted.deleted) : undefined;
+      if (relayed) {
+        const voice = relayed.via?.voiceNote ?? false;
+        return {
+          id: relayed.id,
+          flags: { has: (flag: number) => voice && flag === MessageFlags.IsVoiceMessage },
+          attachments: {
+            first: () =>
+              voice ? { url: 'data:audio/ogg;base64,T2dnUw==', name: 'voice-message.ogg', duration: 10, waveform: 'AAAA' } : undefined,
+          },
+        } as unknown as Message;
+      }
       if (typeof query !== 'string') {
         const botPosts = this.visible.map((posted): [string, Message] => [
           posted.id,
@@ -145,7 +172,9 @@ export class FakeServer {
   readonly id = `server-${newId()}`;
   readonly botId = 'bot';
   readonly channels = new Map<string, FakeRoom | FakeCategory>();
-  readonly people = new Map<string, { admin: boolean; bot: boolean }>();
+  readonly people = new Map<string, { admin: boolean; bot: boolean; roles: Set<string> }>();
+  /** Roles the bot has made, by id. */
+  readonly roles = new Map<string, string>();
 
   /** A channel made by hand, such as the staff channel. */
   addRoom(): FakeRoom {
@@ -158,6 +187,11 @@ export class FakeServer {
     const channel = id ? this.channels.get(id) : undefined;
     if (!(channel instanceof FakeRoom)) throw new Error(`No room ${id}`);
     return channel;
+  }
+
+  /** The names of the roles this person holds. */
+  rolesOf(userId: string): string[] {
+    return [...(this.people.get(userId)?.roles ?? [])].map((id) => this.roles.get(id) ?? id);
   }
 
   /** Every channel of this name that still exists. */
@@ -177,7 +211,15 @@ export class FakeServer {
       id: this.id,
       name: 'Test server',
       client: { user: { id: this.botId } },
-      roles: { everyone: { id: 'everyone' } },
+      roles: {
+        everyone: { id: 'everyone' },
+        fetch: async (id: string) => (server.roles.has(id) ? { id, name: server.roles.get(id) } : null),
+        create: async (options: { name: string }) => {
+          const id = newId();
+          server.roles.set(id, options.name);
+          return { id, name: options.name };
+        },
+      },
       channels: {
         cache: { find: (test: (channel: unknown) => boolean) => [...server.channels.values()].find(test) },
         fetch: async (id: string) => {
@@ -206,7 +248,7 @@ export class FakeServer {
   }
 
   join(userId: string, options: { admin?: boolean; bot?: boolean } = {}): GuildMember {
-    this.people.set(userId, { admin: options.admin ?? false, bot: options.bot ?? false });
+    this.people.set(userId, { admin: options.admin ?? false, bot: options.bot ?? false, roles: new Set() });
     return this.member(userId);
   }
 
@@ -218,6 +260,10 @@ export class FakeServer {
       guild: this.guild,
       user: { bot: person.bot },
       permissions: { has: () => person.admin },
+      roles: {
+        add: async (roleId: string) => void person.roles.add(roleId),
+        remove: async (roleId: string) => void person.roles.delete(roleId),
+      },
     } as unknown as GuildMember;
   }
 

@@ -269,8 +269,9 @@ export function matchPods(candidates: Candidate[], podSize: number, seed: number
 
 /**
  * Choose who takes a freed seat. The newcomer must fit the pod's kind (the same gender for a
- * single-gender pod, a still-balanced mix for a mixed one) and is otherwise the best fit by
- * the same score the matcher uses. `waiting` is in sign-up order, and ties go to the earliest.
+ * single-gender pod, a still-balanced mix for a mixed one), must not be in `excluded`, and is
+ * otherwise the best fit by the same score the matcher uses. `waiting` is in sign-up order,
+ * and ties go to the earliest.
  */
 export function pickReplacement(
   pod: { genderRecipe: GenderRecipe; ageRecipe: AgeRecipe; members: Candidate[] },
@@ -294,4 +295,18 @@ export function pickReplacement(
     }
   }
   return best;
+}
+
+/**
+ * What kind of pod a group would make if it were combined into one: single-gender if
+ * everyone shares a gender, mixed if the mix is balanced, and null if it would break the
+ * balance rule, in which case the pods must not be combined.
+ */
+export function combinedRecipe(members: { gender: Gender }[]): GenderRecipe | null {
+  const men = members.filter((member) => member.gender === 'man').length;
+  const women = members.filter((member) => member.gender === 'woman').length;
+  const other = members.length - men - women;
+  const first = members[0];
+  if (first && members.every((member) => member.gender === first.gender)) return SINGLE_RECIPE[first.gender];
+  return mixedCountsOk(men, women, other) ? 'mixed' : null;
 }

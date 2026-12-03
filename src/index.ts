@@ -9,7 +9,7 @@ import {
 } from './checkins.js';
 import { handlePilot, pilotCommand } from './commands.js';
 import { loadConfig } from './config.js';
-import { DESK_REPORT, DESK_REPORT_FORM, handleReportForm, handleReportStart } from './desk.js';
+import { DESK_REPORT } from './desk.js';
 import { connect } from './db/client.js';
 import { migrate } from './db/schema.js';
 import { counts, getGuildSettings, guildsWithStaffChannel, setLastDigestOn } from './db/store.js';
@@ -23,12 +23,24 @@ import {
   handleIntakeForm,
   handleIntakeStart,
 } from './intake.js';
-import { VOTE_PREFIX, handleVoteButton, runHabitSweep } from './habit.js';
+import { handleBack, runHabitSweep } from './habit.js';
 import { handleJoin, handleLeave, syncRooms } from './members.js';
 import { sendDuePrompts } from './prompts.js';
 import { handleRoomMessage, mirrorReaction } from './relay.js';
-import { handleSafetyReaction } from './safety.js';
+import {
+  REPORT_ACT_PREFIX,
+  REPORT_FORM_PREFIX,
+  REPORT_NOTE_PREFIX,
+  REPORT_WHO,
+  handleReportAction,
+  handleReportForm,
+  handleReportNote,
+  handleReportStart,
+  handleReportWho,
+} from './reports.js';
+import { handleBlockReaction } from './safety.js';
 import { buildDigest, notifyStaff } from './staff.js';
+import { BACK_BUTTON } from './waiting.js';
 
 const config = loadConfig();
 const db = connect(config.databaseUrl, config.databaseCaFile);
@@ -66,12 +78,18 @@ async function routeInteraction(interaction: Interaction): Promise<void> {
     await handlePilot(interaction, db);
   } else if (interaction.isButton() && interaction.customId === INTAKE_START) {
     await handleIntakeStart(interaction, db);
-  } else if (interaction.isButton() && interaction.customId.startsWith(VOTE_PREFIX)) {
-    await handleVoteButton(interaction, db);
+  } else if (interaction.isButton() && interaction.customId === BACK_BUTTON) {
+    await handleBack(interaction, db);
   } else if (interaction.isButton() && interaction.customId === DESK_REPORT) {
     await handleReportStart(interaction, db);
-  } else if (interaction.isModalSubmit() && interaction.customId === DESK_REPORT_FORM) {
+  } else if (interaction.isStringSelectMenu() && interaction.customId === REPORT_WHO) {
+    await handleReportWho(interaction, db, new Date());
+  } else if (interaction.isStringSelectMenu() && interaction.customId.startsWith(REPORT_NOTE_PREFIX)) {
+    await handleReportNote(interaction);
+  } else if (interaction.isModalSubmit() && interaction.customId.startsWith(REPORT_FORM_PREFIX)) {
     await handleReportForm(interaction, db);
+  } else if (interaction.isButton() && interaction.customId.startsWith(REPORT_ACT_PREFIX)) {
+    await handleReportAction(interaction, db, new Date());
   } else if (interaction.isButton() && (interaction.customId.startsWith(CHECKIN_PREFIX) || interaction.customId === EXIT_START)) {
     await handleSurveyStart(interaction, db);
   } else if (
@@ -161,8 +179,8 @@ client.on(Events.MessageCreate, (message) => guarded('handle a message', () => h
 client.on(Events.MessageReactionAdd, (reaction, user) =>
   guarded('handle a reaction', async () => {
     const guild = reaction.message.guildId ? client.guilds.cache.get(reaction.message.guildId) : undefined;
-    // A report or block reaction is acted on and never copied to the rest of the pod.
-    if (guild && user.id !== client.user?.id && (await handleSafetyReaction(reaction, user, guild, db))) return;
+    // A block reaction is acted on and never copied to the rest of the pod.
+    if (guild && user.id !== client.user?.id && (await handleBlockReaction(reaction, user, guild, db))) return;
     await mirrorReaction(reaction, user, db, client);
   }),
 );

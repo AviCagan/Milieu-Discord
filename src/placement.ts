@@ -1,0 +1,41 @@
+import type { Guild } from 'discord.js';
+import type { Db } from './db/client.js';
+import { getGuildSettings, hasLaunched } from './db/store.js';
+import { combineShortPods, describeOpened, fillOpenSeats, openPods } from './pods.js';
+import { notifyStaff } from './staff.js';
+import { refreshWaitingRooms } from './waiting.js';
+
+// Seats are handed out one change at a time in each server, so two sign-ups that arrive
+// together cannot both be given the same free seat.
+const queues = new Map<string, Promise<unknown>>();
+
+export function oneAtATime<T>(guildId: string, task: () => Promise<T>): Promise<T> {
+  const run = (queues.get(guildId) ?? Promise.resolve()).then(task, task);
+  queues.set(
+    guildId,
+    run.catch(() => undefined),
+  );
+  return run;
+}
+
+/**
+ * Put everyone where they belong after anything changes who is seated or waiting.
+ * In order: a free seat goes to someone in the waiting room; once the pilot has launched,
+ * a full pod's worth of people waiting become a new pod; pods that have shrunk and add up
+ * to exactly one full pod are combined; and every waiting room shows the new count.
+ */
+export function settlePods(guild: Guild, db: Db, seed: number = Date.now()): Promise<void> {
+  return oneAtATime(guild.id, async () => {
+    const { settings } = await getGuildSettings(db, guild.id);
+    await fillOpenSeats(guild, db, settings);
+    // The first pods are opened by staff, so everyone starts together. After that it is automatic.
+    if (await hasLaunched(db, guild.id)) {
+      const { opened } = await openPods(guild, db, settings, seed);
+      if (opened.length > 0) {
+        await notifyStaff(guild, db, `Opened from the waiting room:\n${describeOpened(opened)}`);
+      }
+    }
+    await combineShortPods(guild, db, settings, seed);
+    await refreshWaitingRooms(guild, db);
+  });
+}

@@ -110,8 +110,8 @@ export async function handleRoomMessage(message: Message, db: Db): Promise<void>
     [{ channelId: message.channelId, messageId: message.id }, ...delivered],
   );
 
-  // Speaking again clears any nudges, the inactive mark and an open replace vote.
-  await memberSpoke(message.guild, db, seat.seatId);
+  // Speaking again clears any nudges.
+  await memberSpoke(db, seat.seatId);
 
   if (targets.length > 0 && delivered.length === 0) {
     await notice(message, 'That note could not be delivered. Please try again in a moment.');

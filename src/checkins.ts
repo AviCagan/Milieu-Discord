@@ -6,18 +6,33 @@ import {
   MessageFlags,
   ModalBuilder,
   RadioGroupBuilder,
+  StringSelectMenuBuilder,
   type ButtonInteraction,
   type Guild,
   type ModalSubmitInteraction,
 } from 'discord.js';
 import type { Db } from './db/client.js';
-import { memberByDesk, openSeat, podsDueCheckin, saveAnswer, seatedRooms, setCheckinWeek } from './db/store.js';
+import {
+  memberByDesk,
+  openSeat,
+  podRoster,
+  podsDueCheckin,
+  saveAnswer,
+  saveKeepPicks,
+  seatedRooms,
+  setCheckinWeek,
+  type PodMate,
+} from './db/store.js';
 import { fetchRoom } from './rooms.js';
 
 export const CHECKIN_PREFIX = 'checkin:';
 export const CHECKIN_FORM_PREFIX = 'checkin-form:';
 export const EXIT_START = 'exit:start';
 export const EXIT_FORM = 'exit:form';
+
+/** The check-in, two weeks in, that also asks who a member would most like to stay with. */
+export const KEEP_PICK_WEEK = 2;
+const KEEP_FIELD = 'keep';
 
 interface Question {
   key: string;
@@ -71,8 +86,8 @@ export const EXIT_QUESTIONS: Question[] = [
   },
 ];
 
-function surveyModal(customId: string, title: string, questions: Question[]): ModalBuilder {
-  return new ModalBuilder()
+function surveyModal(customId: string, title: string, questions: Question[], keepFrom: PodMate[] = []): ModalBuilder {
+  const modal = new ModalBuilder()
     .setCustomId(customId)
     .setTitle(title)
     .addLabelComponents(
@@ -87,6 +102,29 @@ function surveyModal(customId: string, title: string, questions: Question[]): Mo
           ),
       ),
     );
+  if (keepFrom.length > 0) {
+    modal.addLabelComponents(
+      new LabelBuilder()
+        .setLabel('Who would you most like to stay with?')
+        .setDescription('Optional. Pick any pod-mates. Nobody in your pod sees this.')
+        .setStringSelectMenuComponent(
+          new StringSelectMenuBuilder()
+            .setCustomId(KEEP_FIELD)
+            .setPlaceholder('Choose pod-mates')
+            .setRequired(false)
+            .setMinValues(0)
+            .setMaxValues(keepFrom.length)
+            .addOptions(keepFrom.map((mate) => ({ label: mate.nickname, value: String(mate.memberId) }))),
+        ),
+    );
+  }
+  return modal;
+}
+
+/** The other people in a member's pod, if they are in one. */
+async function podMatesOf(db: Db, found: { member: { id: number }; seat?: { podId: number } | undefined }): Promise<PodMate[]> {
+  if (!found.seat) return [];
+  return (await podRoster(db, found.seat.podId)).filter((mate) => mate.memberId !== found.member.id);
 }
 
 function startButton(customId: string, label: string) {
@@ -103,7 +141,10 @@ export async function postDueCheckins(guild: Guild, db: Db, now: Date): Promise<
       const room = await fetchRoom(guild, roomId);
       await room
         ?.send({
-          content: `**Week ${week} check-in.** Four quick questions about your pod. Your answers are private.`,
+          content:
+            week === KEEP_PICK_WEEK
+              ? `**Week ${week} check-in.** Four quick questions about your pod, and one about who you would like to stay with. Your answers are private.`
+              : `**Week ${week} check-in.** Four quick questions about your pod. Your answers are private.`,
           components: [startButton(`${CHECKIN_PREFIX}${week}`, 'Check in')],
         })
         .catch((error) => console.error(`Pod ${podId}: could not post the check-in:`, error));
@@ -135,7 +176,8 @@ async function ownerAndPod(db: Db, channelId: string | null, userId: string) {
 }
 
 export async function handleSurveyStart(interaction: ButtonInteraction<'cached'>, db: Db): Promise<void> {
-  if (!(await ownerAndPod(db, interaction.channelId, interaction.user.id))) {
+  const found = await ownerAndPod(db, interaction.channelId, interaction.user.id);
+  if (!found) {
     await interaction.reply(NOT_YOURS);
     return;
   }
@@ -144,7 +186,8 @@ export async function handleSurveyStart(interaction: ButtonInteraction<'cached'>
     return;
   }
   const week = interaction.customId.slice(CHECKIN_PREFIX.length);
-  await interaction.showModal(surveyModal(`${CHECKIN_FORM_PREFIX}${week}`, `Week ${week} check-in`, WEEKLY_QUESTIONS));
+  const keepFrom = Number(week) === KEEP_PICK_WEEK ? await podMatesOf(db, found) : [];
+  await interaction.showModal(surveyModal(`${CHECKIN_FORM_PREFIX}${week}`, `Week ${week} check-in`, WEEKLY_QUESTIONS, keepFrom));
 }
 
 export async function handleSurveyForm(interaction: ModalSubmitInteraction<'cached'>, db: Db): Promise<void> {
@@ -172,6 +215,17 @@ export async function handleSurveyForm(interaction: ModalSubmitInteraction<'cach
       value,
       ...(found.seat ? { podId: found.seat.podId } : {}),
     });
+  }
+  if (!exit && period === KEEP_PICK_WEEK && found.seat) {
+    // The question is optional and is only on this week's form, so a form without it is fine.
+    let chosen: readonly string[] = [];
+    try {
+      chosen = interaction.fields.getStringSelectValues(KEEP_FIELD);
+    } catch {
+      chosen = [];
+    }
+    const podMates = new Set((await podMatesOf(db, found)).map((mate) => mate.memberId));
+    await saveKeepPicks(db, found.member.id, found.seat.podId, chosen.map(Number).filter((id) => podMates.has(id)));
   }
   const thanks = { content: 'Thank you. Your answers are saved.', components: [] };
   // Replace the message that held the button, so it cannot be pressed again by mistake.

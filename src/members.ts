@@ -3,13 +3,17 @@ import type { Db } from './db/client.js';
 import {
   endSeat,
   ensureMember,
+  eraseMember,
   getGuildSettings,
   markLeft,
   memberById,
   memberByUser,
+  noteCopiesBy,
   openSeat,
   podName,
+  podRoster,
   setDesk,
+  setRemoved,
   setRoom,
   signedUpMembers,
   type Member,
@@ -17,7 +21,8 @@ import {
 import { deskMenu } from './desk.js';
 import { refreshPodCards } from './podCard.js';
 import { podChannelName } from './podNames.js';
-import { fillOpenSeats } from './pods.js';
+import { settlePods } from './placement.js';
+import { setInactiveRoleFor } from './roles.js';
 import { WAITING_ROOM_NAME, createDesk, createPodRoom, deleteRoom, fetchRoom } from './rooms.js';
 import { refreshWaitingRooms } from './waiting.js';
 import { forgetWebhook } from './webhooks.js';
@@ -37,7 +42,8 @@ export function canTakePart(member: GuildMember): boolean {
  * `note` is posted at their front desk, to explain a change. Returns true if a room was made.
  */
 export async function ensureRooms(guild: Guild, db: Db, member: Member, note?: string): Promise<boolean> {
-  if (!member.signedUp) return false;
+  // Someone staff removed keeps no rooms.
+  if (!member.signedUp || member.removed) return false;
   const { settings } = await getGuildSettings(db, guild.id);
   const seat = await openSeat(db, member.id);
   let made = false;
@@ -77,11 +83,12 @@ export async function syncRooms(guild: Guild, db: Db): Promise<number> {
 export async function handleJoin(guildMember: GuildMember, db: Db): Promise<void> {
   if (!canTakePart(guildMember)) return;
   const member = await memberByUser(db, guildMember.guild.id, guildMember.id);
-  if (!member?.signedUp) return;
+  if (!member?.signedUp || member.removed) return;
   // Looking the record up this way also clears the mark that they had left.
   await ensureMember(db, guildMember.guild.id, guildMember.id);
   await ensureRooms(guildMember.guild, db, member);
-  await refreshWaitingRooms(guildMember.guild, db);
+  // They may be able to take a free seat, or complete a new pod, straight away.
+  await settlePods(guildMember.guild, db);
 }
 
 /**
@@ -114,8 +121,83 @@ export async function handleLeave(guild: Guild, userId: string, db: Db): Promise
   if (podId !== undefined) {
     const { settings } = await getGuildSettings(db, guild.id);
     await refreshPodCards(guild, db, podId, settings.noteCapSeconds);
-    await fillOpenSeats(guild, db, settings);
   }
-  // One fewer person is signed up, so every waiting room's count changes.
-  await refreshWaitingRooms(guild, db);
+  // Their seat is offered to the waiting room, and every count changes.
+  await settlePods(guild, db);
+}
+
+/**
+ * Staff remove someone from the pilot: their seat is freed and offered to the waiting room,
+ * their pod room goes, and they are not placed in a pod again. Their front desk stays, so
+ * they can be told. Returns false if there was no such member to remove.
+ */
+export async function removeFromPilot(guild: Guild, db: Db, memberId: number, now: Date): Promise<boolean> {
+  const member = await memberById(db, memberId);
+  if (!member || member.removed) return false;
+  const podId = await endSeat(db, member.id, 'removed by staff');
+  await setRemoved(db, member.id, now);
+  if (member.inactive) await setInactiveRoleFor(guild, db, member.userId, false);
+  if (member.roomChannelId) {
+    forgetWebhook(member.roomChannelId);
+    await deleteRoom(guild, member.roomChannelId);
+    await setRoom(db, member.id, null);
+  }
+  const desk = await fetchRoom(guild, member.deskChannelId);
+  await desk?.send('Staff have removed you from the pilot. You will not be placed in a pod again.').catch(() => undefined);
+
+  if (podId !== undefined) {
+    const { settings } = await getGuildSettings(db, guild.id);
+    await refreshPodCards(guild, db, podId, settings.noteCapSeconds);
+    for (const mate of await podRoster(db, podId)) {
+      const room = await fetchRoom(guild, mate.roomChannelId);
+      await room
+        ?.send({ content: `**${member.nickname}** is no longer in your pod.`, allowedMentions: { parse: [] } })
+        .catch(() => undefined);
+    }
+  }
+  await settlePods(guild, db);
+  return true;
+}
+
+/**
+ * Erase a member's personal data at their request: both rooms, every copy of their voice notes
+ * in other members' rooms, and everything that says who they were. Returns how many copies of
+ * their notes were taken out of other rooms.
+ */
+export async function eraseFromPilot(guild: Guild, db: Db, member: Member): Promise<number> {
+  const seat = await openSeat(db, member.id);
+  if (member.inactive) await setInactiveRoleFor(guild, db, member.userId, false);
+
+  let removed = 0;
+  const rooms = new Map<string, Awaited<ReturnType<typeof fetchRoom>>>();
+  for (const copy of await noteCopiesBy(db, member.id)) {
+    // Their own room is deleted whole below.
+    if (copy.channelId === member.roomChannelId) continue;
+    if (!rooms.has(copy.channelId)) rooms.set(copy.channelId, await fetchRoom(guild, copy.channelId));
+    const deleted = await rooms
+      .get(copy.channelId)
+      ?.messages.delete(copy.messageId)
+      .then(() => true)
+      .catch(() => false);
+    if (deleted) removed += 1;
+  }
+  for (const channelId of [member.roomChannelId, member.deskChannelId]) {
+    if (!channelId) continue;
+    forgetWebhook(channelId);
+    await deleteRoom(guild, channelId);
+  }
+  await eraseMember(db, member.id);
+
+  if (seat) {
+    const { settings } = await getGuildSettings(db, guild.id);
+    await refreshPodCards(guild, db, seat.podId, settings.noteCapSeconds);
+    for (const mate of await podRoster(db, seat.podId)) {
+      const room = await fetchRoom(guild, mate.roomChannelId);
+      await room
+        ?.send({ content: `**${member.nickname}** is no longer in your pod.`, allowedMentions: { parse: [] } })
+        .catch(() => undefined);
+    }
+  }
+  await settlePods(guild, db);
+  return removed;
 }

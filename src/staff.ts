@@ -3,11 +3,13 @@ import type { Db } from './db/client.js';
 import {
   counts,
   getGuildSettings,
+  keepPickSummaries,
   latestCheckins,
   podActivity,
   podName,
   type CheckinSummary,
   type Counts,
+  type KeepPickSummary,
   type PodActivity,
 } from './db/store.js';
 import { fetchRoom } from './rooms.js';
@@ -52,7 +54,13 @@ export async function podLabel(db: Db, podId: number): Promise<string> {
   return `pod ${podId} (${await podName(db, podId)})`;
 }
 
-export function renderDigest(totals: Counts, pods: PodActivity[], checkins: CheckinSummary[], day: string): string {
+export function renderDigest(
+  totals: Counts,
+  pods: PodActivity[],
+  checkins: CheckinSummary[],
+  day: string,
+  keepPicks: KeepPickSummary[] = [],
+): string {
   const lines = [
     `**Daily digest, ${day}**`,
     `Signed up: ${totals.signedUp} · In pods: ${totals.seated} · Waiting: ${totals.waiting} · Pods: ${totals.pods}`,
@@ -73,6 +81,12 @@ export function renderDigest(totals: Counts, pods: PodActivity[], checkins: Chec
         .join(' · ');
       lines.push(`Week ${checkin.week} check-in, ${checkin.answered} answered: ${scores}`);
     }
+    const kept = keepPicks.find((summary) => summary.podId === pod.podId);
+    if (kept) {
+      lines.push(
+        `Would stay with: ${kept.picks} pick${kept.picks === 1 ? '' : 's'}, ${kept.mutualPairs} mutual pair${kept.mutualPairs === 1 ? '' : 's'}`,
+      );
+    }
   }
   return lines.join('\n');
 }
@@ -83,5 +97,6 @@ export async function buildDigest(db: Db, guildId: string, now: Date): Promise<s
     await podActivity(db, guildId, now),
     await latestCheckins(db, guildId),
     now.toISOString().slice(0, 10),
+    await keepPickSummaries(db, guildId),
   );
 }

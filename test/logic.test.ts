@@ -14,6 +14,8 @@ import { seeded } from '../src/random.js';
 import { avatarUrl, cleanNickname } from '../src/nicknames.js';
 import { DEFAULT_SETTINGS, mergeSettings, numberSettingProblem, parseInterests } from '../src/settings.js';
 import { renderDigest, splitMessage } from '../src/staff.js';
+import { combinedRecipe } from '../src/matching.js';
+import { ago } from '../src/reports.js';
 import { exceedsCap, formatDuration } from '../src/voice.js';
 import { renderWaiting } from '../src/waiting.js';
 
@@ -80,7 +82,6 @@ const mate = (memberId: number, nickname: string, lastNoteAt: Date | null): PodM
   waitingMessageId: null,
   cardMessageId: null,
   lastNoteAt,
-  inactive: false,
 });
 
 test('the pod card is headed by the pod name, names everyone, marks the viewer and shows when each last spoke', () => {
@@ -90,6 +91,9 @@ test('the pod card is headed by the pod name, names everyone, marks the viewer a
   assert.match(card, /- \*\*Quiet Maple\*\* · last note <t:1796292000:R>/);
   assert.match(card, /- \*\*Blue Heron\*\* \(you\) · no notes yet/);
   assert.match(card, /up to 1:00/);
+  assert.match(card, /🔇 to stop hearing that person/);
+  assert.match(card, /To report someone, use your front desk/);
+  assert.doesNotMatch(card, /🚩/, 'reporting is no longer done by reaction');
   assert.doesNotMatch(renderPodCard('Warm Lantern', roster, 1, 60), /Blue Heron\*\* \(you\)/);
 });
 
@@ -181,14 +185,52 @@ test('a pod is shown as "Pod: Name" and its room is named to match', () => {
 });
 
 test('a waiting room shows the live count, and what it counts changes once pods are open', () => {
-  const member = { nickname: 'Quiet Maple' } as Member;
-  const before = renderWaiting(member, DEFAULT_SETTINGS, { signedUp: 12, waiting: 12, seated: 0, pods: 0 });
+  const member = { nickname: 'Quiet Maple', inactive: false } as Member;
+  const before = renderWaiting(member, DEFAULT_SETTINGS, { signedUp: 12, waiting: 12, seated: 0, pods: 0 }, false);
   assert.match(before, /Waiting room.*signed up as \*\*Quiet Maple\*\*/);
   assert.match(before, /\*\*12 of 30\*\* people have signed up/);
 
-  const ready = renderWaiting(member, DEFAULT_SETTINGS, { signedUp: 30, waiting: 30, seated: 0, pods: 0 });
+  const ready = renderWaiting(member, DEFAULT_SETTINGS, { signedUp: 30, waiting: 30, seated: 0, pods: 0 }, false);
   assert.match(ready, /\*\*30\*\* people have signed up\. Pods are about to open/);
 
-  const after = renderWaiting(member, DEFAULT_SETTINGS, { signedUp: 34, waiting: 4, seated: 30, pods: 5 });
-  assert.match(after, /\*\*4 of 6\*\* people are waiting for the next pod/);
+  const after = renderWaiting(member, DEFAULT_SETTINGS, { signedUp: 34, waiting: 4, seated: 30, pods: 5 }, true);
+  assert.match(after, /\*\*4 of 6\*\* people are waiting for the next pod\. It opens by itself when it is full/);
+
+  // Once pods have opened the count is towards the next pod, even if every pod has since closed.
+  const relaunch = renderWaiting(member, DEFAULT_SETTINGS, { signedUp: 4, waiting: 4, seated: 0, pods: 0 }, true);
+  assert.match(relaunch, /\*\*4 of 6\*\* people are waiting for the next pod/);
+});
+
+test('someone moved out for going quiet is told why and how to come back, not shown a count', () => {
+  const quiet = { nickname: 'Quiet Maple', inactive: true } as Member;
+  const shown = renderWaiting(quiet, DEFAULT_SETTINGS, { signedUp: 34, waiting: 4, seated: 29, pods: 5 }, true);
+  assert.match(shown, /moved here after 5 days without a voice note/);
+  assert.match(shown, /Press \*\*I’m back\*\*/);
+  assert.doesNotMatch(shown, /of 6/);
+});
+
+test('pods that have shrunk can combine only into a pod the rules allow', () => {
+  const group = (men: number, women: number, other = 0) => [
+    ...Array.from({ length: men }, () => ({ gender: 'man' as const })),
+    ...Array.from({ length: women }, () => ({ gender: 'woman' as const })),
+    ...Array.from({ length: other }, () => ({ gender: 'other' as const })),
+  ];
+  assert.equal(combinedRecipe(group(6, 0)), 'men');
+  assert.equal(combinedRecipe(group(0, 6)), 'women');
+  assert.equal(combinedRecipe(group(0, 0, 6)), 'other');
+  assert.equal(combinedRecipe(group(3, 3)), 'mixed');
+  assert.equal(combinedRecipe(group(4, 2)), 'mixed');
+  assert.equal(combinedRecipe(group(5, 1)), null, 'one woman would be alone among men');
+  assert.equal(combinedRecipe(group(1, 5)), null);
+});
+
+test('a time gone by is put in plain words for the list of notes to report', () => {
+  const now = new Date('2026-12-03T12:00:00Z');
+  const back = (minutes: number) => new Date(now.getTime() - minutes * 60_000);
+  assert.equal(ago(back(0), now), 'just now');
+  assert.equal(ago(back(1), now), '1 minute ago');
+  assert.equal(ago(back(45), now), '45 minutes ago');
+  assert.equal(ago(back(60), now), '1 hour ago');
+  assert.equal(ago(back(26 * 60), now), '1 day ago');
+  assert.equal(ago(back(3 * 24 * 60), now), '3 days ago');
 });

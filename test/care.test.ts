@@ -1,29 +1,69 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import type { MessageReaction, ModalSubmitInteraction, User } from 'discord.js';
-import { CHECKIN_FORM_PREFIX, EXIT_FORM, handleSurveyForm, postDueCheckins, postExitSurvey } from '../src/checkins.js';
+import type { ButtonInteraction, MessageReaction, ModalSubmitInteraction, StringSelectMenuInteraction, User } from 'discord.js';
+import {
+  CHECKIN_FORM_PREFIX,
+  CHECKIN_PREFIX,
+  EXIT_FORM,
+  handleSurveyForm,
+  handleSurveyStart,
+  postDueCheckins,
+  postExitSurvey,
+} from '../src/checkins.js';
 import type { Db } from '../src/db/client.js';
 import {
   closePod,
   counts,
   getGuildSettings,
+  getReport,
+  keepPickSummaries,
   latestCheckins,
+  memberByNickname,
   memberByUser,
+  openSeat,
+  podRoster,
+  removeBlocks,
   waitingMembers,
 } from '../src/db/store.js';
-import { DESK_REPORT, handleReportForm, handleReportStart } from '../src/desk.js';
-import { resetPodRoom } from '../src/members.js';
+import { DESK_REPORT } from '../src/desk.js';
+import { eraseFromPilot, resetPodRoom } from '../src/members.js';
+import { settlePods } from '../src/placement.js';
 import { openPods } from '../src/pods.js';
 import { handleRoomMessage } from '../src/relay.js';
-import { BLOCK_EMOJI, REPORT_EMOJI, handleSafetyReaction } from '../src/safety.js';
+import {
+  REPORT_ACT_PREFIX,
+  REPORT_FORM_PREFIX,
+  REPORT_NOTE_PREFIX,
+  REPORT_WHO,
+  handleReportAction,
+  handleReportForm,
+  handleReportNote,
+  handleReportStart,
+  handleReportWho,
+} from '../src/reports.js';
+import { BLOCK_EMOJI, handleBlockReaction } from '../src/safety.js';
 import { buildDigest } from '../src/staff.js';
 import { testDb } from './helpers/db.js';
 import { FakeServer, type FakeRoom } from './helpers/discord.js';
-import { allPosts, deskOf, heard, lastPost, podCard, podRoomOf, press, setUp, signUp, type Stage } from './helpers/scenario.js';
+import {
+  allPosts,
+  choicesIn,
+  deskOf,
+  heard,
+  lastPost,
+  podCard,
+  podRoomOf,
+  press,
+  setUp,
+  signUp,
+  type Choice,
+  type Stage,
+} from './helpers/scenario.js';
 
 /**
- * A third story, in one pod of three: the front desk, check-ins, the exit survey, report,
- * block and closing the pod.
+ * A third story, in one pod of three with a fourth person waiting: reporting a member and what
+ * staff do with the report, check-ins, the exit survey, blocking, erasing a member's data and
+ * closing the pod.
  */
 
 let db: Db;
@@ -33,6 +73,9 @@ const guild = server.guild;
 let podId: number;
 const NAMES: Record<string, string> = { a: 'Amber Fox', b: 'Blue Heron', c: 'Coral Finch', z: 'Zinc Lynx' };
 const DAY = 24 * 3_600_000;
+
+const idOf = async (userId: string) => (await memberByUser(db, server.id, userId))?.id ?? 0;
+const nicknames = async () => (await podRoster(db, podId)).map((mate) => mate.nickname).sort();
 
 async function speak(userId: string): Promise<void> {
   await handleRoomMessage(server.message(userId, await podRoomOf(stage, userId), { voiceSeconds: 10 }), db);
@@ -65,11 +108,74 @@ async function submit(
   return told;
 }
 
-const answer = (userId: string, customId: string, value: string) =>
-  submit(userId, customId, { getRadioGroup: () => value }, handleSurveyForm);
+const answer = (userId: string, customId: string, value: string, keep: number[] = []) =>
+  submit(
+    userId,
+    customId,
+    { getRadioGroup: () => value, getStringSelectValues: () => keep.map(String) },
+    handleSurveyForm,
+  );
+
+/** Pick from a drop-down list at this person's front desk. Returns what replaced it, or the form that opened. */
+async function choose(
+  userId: string,
+  customId: string,
+  value: string,
+  handler: (interaction: StringSelectMenuInteraction<'cached'>) => Promise<void>,
+): Promise<{ told: string; choices: Choice[]; formId: string }> {
+  const desk = await deskOf(stage, userId);
+  const seen = { told: '', choices: [] as Choice[], formId: '' };
+  await handler({
+    customId,
+    values: [value],
+    channelId: desk.id,
+    user: { id: userId },
+    guildId: server.id,
+    guild,
+    update: async (message: { content: string; components: unknown[] }) => {
+      seen.told = message.content;
+      seen.choices = choicesIn(message.components);
+    },
+    showModal: async (modal: { toJSON: () => { custom_id: string } }) => void (seen.formId = modal.toJSON().custom_id),
+  } as unknown as StringSelectMenuInteraction<'cached'>);
+  return seen;
+}
+
+const reportForm = (userId: string, reportedId: number, note: string, details: string) =>
+  submit(userId, `${REPORT_FORM_PREFIX}${reportedId}:${note}`, { getTextInputValue: () => details }, handleReportForm);
+
+/** The report's message in the reports channel, as staff see it now. */
+async function cardOf(reportId: number) {
+  const cardId = (await getReport(db, reportId))?.cardMessageId;
+  const card = stage.reports.visible.find((post) => post.id === cardId);
+  assert.ok(card, `report ${reportId} has a card in the reports channel`);
+  return card;
+}
+
+/** Press Warn, Remove or Dismiss under a report. Returns what the person pressing was told, if anything. */
+async function settle(userId: string, reportId: number, action: 'warn' | 'remove' | 'dismiss'): Promise<string> {
+  const card = await cardOf(reportId);
+  let told = '';
+  await handleReportAction(
+    {
+      customId: `${REPORT_ACT_PREFIX}${reportId}:${action}`,
+      user: { id: userId },
+      member: server.member(userId),
+      guildId: server.id,
+      guild,
+      reply: async (message: { content: string }) => void (told = message.content),
+      deferUpdate: async () => undefined,
+      // Editing the reply to a button press edits the message the button is on.
+      editReply: (message: { content: string; components: unknown[] }) => stage.reports.messages.edit(card.id, message),
+    } as unknown as ButtonInteraction<'cached'>,
+    db,
+    new Date(),
+  );
+  return told;
+}
 
 async function react(userId: string, room: FakeRoom, messageId: string, emoji: string): Promise<boolean> {
-  return handleSafetyReaction(
+  return handleBlockReaction(
     { emoji: { id: null, name: emoji }, message: { id: messageId, channelId: room.id } } as unknown as MessageReaction,
     { id: userId } as User,
     guild,
@@ -77,45 +183,121 @@ async function react(userId: string, room: FakeRoom, messageId: string, emoji: s
   );
 }
 
+const reportCount = async () => (await db.query('select id from member_reports')).length;
+
 before(async () => {
   db = await testDb();
   stage = await setUp(server, db, { podSize: 3, podsOpenAt: 3 });
-  for (const userId of Object.keys(NAMES)) server.join(userId);
+  for (const userId of [...Object.keys(NAMES), 'y']) server.join(userId);
+  server.join('admin', { admin: true });
   for (const userId of ['a', 'b', 'c']) await signUp(stage, userId, { nickname: NAMES[userId] ?? userId, gender: 'man' });
   const { settings } = await getGuildSettings(db, server.id);
   podId = (await openPods(guild, db, settings, 1)).opened[0]?.podId ?? 0;
-  await signUp(stage, 'z', { nickname: 'Zinc Lynx', gender: 'man' }); // on the waiting list
+  await signUp(stage, 'z', { nickname: 'Zinc Lynx', gender: 'man' }); // in a waiting room
 });
 after(() => db.close());
 
-test('the front desk offers a way to report a member, and the pod card points to it', async () => {
+test('the front desk has a pinned button to report a member, and the pod card points to it', async () => {
   const desk = await deskOf(stage, 'a');
-  assert.match(allPosts(desk), /Front desk.*just you and the bot/s);
+  const menu = desk.visible.find((post) => post.content.startsWith('**Front desk.**'));
+  assert.ok(menu?.pinned);
+  assert.deepEqual(menu.buttons, ['Report a member']);
   assert.doesNotMatch(allPosts(desk), /call/i, 'calls are not offered');
-  assert.match(podCard(await podRoomOf(stage, 'a'))?.content ?? '', new RegExp(`${REPORT_EMOJI} to report.*${BLOCK_EMOJI} to stop hearing.*front desk`, 's'));
+
+  const card = podCard(await podRoomOf(stage, 'a'))?.content ?? '';
+  assert.match(card, new RegExp(`${BLOCK_EMOJI} to stop hearing that person.*To report someone, use your front desk`, 's'));
+  assert.doesNotMatch(card, /🚩/, 'nothing is reported by reacting');
 });
 
-test('a report from the front desk reaches staff with the words, and only for a current pod-mate', async () => {
-  const desk = await deskOf(stage, 'a');
-  assert.match((await press(stage, 'z', DESK_REPORT, handleReportStart)).told, /not in a pod yet/);
+let firstReport = 0;
+let secondReport = 0;
 
-  const blue = await memberByUser(db, server.id, 'b');
-  const report = (who: number | undefined) => ({
-    getStringSelectValues: () => [String(who)],
-    getTextInputValue: () => 'Kept talking over everyone.\nIt felt hostile.',
+test('reporting asks which member, then which of their voice notes, then for a few words', async () => {
+  assert.match((await press(stage, 'z', DESK_REPORT, handleReportStart)).told, /not in a pod, so there is nobody to report/);
+
+  await speak('b');
+  await speak('b');
+  await speak('c');
+  const blue = await idOf('b');
+
+  const who = await press(stage, 'a', DESK_REPORT, handleReportStart);
+  assert.match(who.told, /Report a member.*Who is this about\?/s);
+  assert.deepEqual(who.choices.map((choice) => choice.label).sort(), ['Blue Heron', 'Coral Finch'], 'pod-mates only, never oneself');
+
+  const which = await choose('a', REPORT_WHO, String(blue), (interaction) => handleReportWho(interaction, db, new Date()));
+  assert.match(which.told, /Which of \*\*Blue Heron\*\*’s voice notes is this about\?/);
+  assert.deepEqual(
+    which.choices.map((choice) => choice.label),
+    ['just now · 0:10', 'just now · 0:10', 'No particular message'],
+    'only the notes that person sent, newest first',
+  );
+
+  const picked = which.choices[0]?.value ?? '';
+  const form = await choose('a', `${REPORT_NOTE_PREFIX}${blue}`, picked, handleReportNote);
+  assert.equal(form.formId, `${REPORT_FORM_PREFIX}${blue}:${picked}`);
+
+  const before = stage.reports.visible.length;
+  assert.match(await reportForm('a', blue, picked, 'Kept talking over everyone.\nIt felt hostile.'), /Staff have your report/);
+  const [row] = await db.query<{ id: number }>('select id from member_reports');
+  firstReport = row?.id ?? 0;
+
+  // Staff get the report in the reports channel, with the voice note itself underneath.
+  const [card, note] = stage.reports.visible.slice(before);
+  assert.equal(card?.id, (await getReport(db, firstReport))?.cardMessageId);
+  assert.match(card?.content ?? '', new RegExp(`^\\*\\*Report #${firstReport}\\*\\* · Open\\nPod ${podId} · [A-Za-z ]+\\n`));
+  assert.match(card?.content ?? '', /\*\*Amber Fox\*\* reported \*\*Blue Heron\*\*\.\n> Kept talking over everyone\.\n> It felt hostile\./);
+  assert.match(card?.content ?? '', /The voice note it is about is posted below\.\nThis is the first report about them\./);
+  assert.deepEqual(card?.buttons, ['Warn', 'Remove', 'Dismiss']);
+  assert.deepEqual(note?.via, {
+    username: `Blue Heron · report #${firstReport}`,
+    avatarURL: `https://cdn.discordapp.com/embed/avatars/${(await memberByUser(db, server.id, 'b'))?.avatar}.png`,
+    voiceNote: true,
   });
-  assert.match(await submit('a', 'desk:report-form', report(blue?.id), handleReportForm), /Staff have your report/);
-  assert.match(lastPost(stage.staff), /Report\*\* in pod \d+ \([A-Za-z ]+\): \*\*Amber Fox\*\* reported \*\*Blue Heron\*\*\.\n> Kept talking over everyone\.\n> It felt hostile\./);
-  assert.equal((await db.query('select id from member_reports')).length, 1);
+
+  assert.doesNotMatch(allPosts(stage.staff), /Report/, 'reports go to their own channel, not the general staff one');
   assert.doesNotMatch(allPosts(await podRoomOf(stage, 'b')), /reported|Kept talking/, 'the person reported is not told');
   assert.doesNotMatch(allPosts(await deskOf(stage, 'b')), /reported|Kept talking/);
-  assert.doesNotMatch(allPosts(desk), /Kept talking/, 'and the words are not kept in the room');
+  assert.doesNotMatch(allPosts(await deskOf(stage, 'a')), /Kept talking/, 'and the words are not kept in the room');
+});
 
-  const outsider = await memberByUser(db, server.id, 'z');
-  await submit('a', 'desk:report-form', report(outsider?.id), handleReportForm);
-  const self = await memberByUser(db, server.id, 'a');
-  await submit('a', 'desk:report-form', report(self?.id), handleReportForm);
-  assert.equal((await db.query('select id from member_reports')).length, 1, 'nobody outside the pod, and not oneself');
+test('a report can be made without a note or any words, but only about a current pod-mate', async () => {
+  const blue = await idOf('b');
+  await reportForm('a', blue, 'none', '');
+  assert.equal(await reportCount(), 2);
+  secondReport = firstReport + 1;
+  const card = await cardOf(secondReport);
+  assert.match(card.content, /reported \*\*Blue Heron\*\*\.\nNo particular message was chosen\.\nBefore this: 1 other report about them, 0 warnings\./);
+  assert.equal(stage.reports.visible.at(-1)?.id, card.id, 'no voice note follows it');
+
+  assert.match(await reportForm('a', await idOf('z'), 'none', 'x'), /nobody to report/);
+  assert.match(await reportForm('a', await idOf('a'), 'none', 'x'), /nobody to report/);
+  // A note that the named person did not send is left out rather than attached.
+  const [coralNote] = await db.query<{ id: number }>('select id from notes where member_id = $1', [await idOf('c')]);
+  await reportForm('a', blue, String(coralNote?.id), '');
+  assert.equal(await reportCount(), 3);
+  assert.equal((await getReport(db, secondReport + 1))?.noteId, null);
+});
+
+test('only staff can settle a report, and a warning reaches the member privately', async () => {
+  assert.match(await settle('a', firstReport, 'warn'), /Only staff can settle a report/);
+  assert.equal((await getReport(db, firstReport))?.status, 'open');
+
+  assert.equal(await settle('admin', firstReport, 'warn'), '');
+  const card = await cardOf(firstReport);
+  assert.match(card.content, new RegExp(`^\\*\\*Report #${firstReport}\\*\\* · Warned by <@admin>`));
+  assert.deepEqual(card.buttons, ['Remove', 'Dismiss'], 'a warned member can still be removed on the same report');
+  assert.match(lastPost(await deskOf(stage, 'b')), /A note from staff.*Another report may mean losing your place/s);
+  assert.doesNotMatch(allPosts(await podRoomOf(stage, 'b')), /note from staff/, 'the warning is not put in the pod room');
+  assert.match(lastPost(await deskOf(stage, 'a')), /Staff have reviewed your report and acted on it/);
+  assert.match(await settle('admin', firstReport, 'warn'), /already been settled/);
+
+  await settle('admin', secondReport, 'dismiss');
+  const dismissed = await cardOf(secondReport);
+  assert.match(dismissed.content, /· Dismissed by <@admin>/);
+  assert.deepEqual(dismissed.buttons, []);
+  assert.match(lastPost(await deskOf(stage, 'a')), /No action was needed this time/);
+  assert.match(await settle('admin', secondReport, 'remove'), /already been settled/);
+  assert.deepEqual(await nicknames(), ['Amber Fox', 'Blue Heron', 'Coral Finch'], 'nobody has been moved');
 });
 
 test('a check-in goes to each front desk once the pod enters a new week, and only once', async () => {
@@ -124,11 +306,18 @@ test('a check-in goes to each front desk once the pod enters a new week, and onl
 
   const weekOne = new Date(Date.now() + 7 * DAY + 3_600_000);
   await postDueCheckins(guild, db, weekOne);
-  for (const userId of ['a', 'b', 'c']) assert.match(lastPost(await deskOf(stage, userId)), /Week 1 check-in/);
-  assert.doesNotMatch(allPosts(await deskOf(stage, 'z')), /Week \d+ check-in/, 'nobody on the waiting list is asked');
+  for (const userId of ['a', 'b', 'c']) {
+    const post = (await deskOf(stage, userId)).visible.at(-1);
+    assert.match(post?.content ?? '', /Week 1 check-in\.\*\* Four quick questions about your pod\. Your answers/);
+    assert.deepEqual(post?.buttons, ['Check in']);
+  }
+  assert.doesNotMatch(allPosts(await deskOf(stage, 'z')), /Week \d+ check-in/, 'nobody in a waiting room is asked');
   const posts = (await deskOf(stage, 'a')).visible.length;
   await postDueCheckins(guild, db, weekOne);
   assert.equal((await deskOf(stage, 'a')).visible.length, posts);
+
+  const form = await press(stage, 'a', `${CHECKIN_PREFIX}1`, handleSurveyStart);
+  assert.deepEqual([form.told, form.components, form.choices.length], ['Week 1 check-in', 4, 0]);
 });
 
 test('check-in answers are saved against the pod and shown to staff as averages', async () => {
@@ -144,6 +333,28 @@ test('check-in answers are saved against the pod and shown to staff as averages'
     averages: { active: 4, comfortable: 4, connections: 4, enjoying: 4 },
   });
   assert.match(await buildDigest(db, server.id, new Date()), /Week 1 check-in, 2 answered: active 4\.0 · comfortable 4\.0/);
+  assert.deepEqual(await keepPickSummaries(db, server.id), [], 'the first week does not ask who to stay with');
+});
+
+test('two weeks in, the check-in also asks who a member would most like to stay with', async () => {
+  await postDueCheckins(guild, db, new Date(Date.now() + 14 * DAY + 3_600_000));
+  assert.match(lastPost(await deskOf(stage, 'a')), /Week 2 check-in.*one about who you would like to stay with/);
+
+  const form = await press(stage, 'a', `${CHECKIN_PREFIX}2`, handleSurveyStart);
+  assert.deepEqual([form.told, form.components], ['Week 2 check-in', 5]);
+  assert.deepEqual(form.choices.map((choice) => choice.label).sort(), ['Blue Heron', 'Coral Finch']);
+
+  const [amber, blue, coral, zinc] = [await idOf('a'), await idOf('b'), await idOf('c'), await idOf('z')];
+  // Oneself and anyone outside the pod are dropped, whatever the form sends.
+  await answer('a', `${CHECKIN_FORM_PREFIX}2`, '4', [blue, coral, amber, zinc]);
+  await answer('b', `${CHECKIN_FORM_PREFIX}2`, '4', [amber]);
+  await answer('c', `${CHECKIN_FORM_PREFIX}2`, '4');
+  assert.deepEqual(await keepPickSummaries(db, server.id), [{ podId, picks: 3, mutualPairs: 1 }]);
+  assert.match(await buildDigest(db, server.id, new Date()), /Week 2 check-in, 3 answered:.*\nWould stay with: 3 picks, 1 mutual pair\n?/);
+
+  // Sending the form again replaces the earlier picks.
+  await answer('a', `${CHECKIN_FORM_PREFIX}2`, '4', [coral]);
+  assert.deepEqual(await keepPickSummaries(db, server.id), [{ podId, picks: 2, mutualPairs: 0 }]);
 });
 
 test('the exit survey reaches every seated member and stores their answers', async () => {
@@ -164,31 +375,18 @@ test('the exit survey reaches every seated member and stores their answers', asy
   );
 });
 
-test('flagging a note sends staff a link to it and thanks the member at their desk', async () => {
+test('a block stops notes passing between two members in both directions, and staff can lift it', async () => {
   await speak('a');
-  const room = await podRoomOf(stage, 'b');
-  const copy = room.visible.find((post) => post.via);
-  assert.ok(copy);
-
-  assert.equal(await react('b', room, copy.id, REPORT_EMOJI), true);
-  assert.match(
-    lastPost(stage.staff),
-    new RegExp(`Report\\*\\* in pod ${podId} \\([A-Za-z ]+\\): \\*\\*Blue Heron\\*\\* flagged a note from \\*\\*Amber Fox\\*\\*.*/channels/${server.id}/${room.id}/${copy.id}`),
-  );
-  assert.match(lastPost(await deskOf(stage, 'b')), /Staff have been told/);
-  assert.equal((await db.query('select id from reports')).length, 1);
-
-  // Staff reacting in someone's room, or an ordinary emoji, reports nothing.
-  assert.equal(await react('admin', room, copy.id, REPORT_EMOJI), true);
-  assert.equal(await react('b', room, copy.id, '👍'), false);
-  assert.equal((await db.query('select id from reports')).length, 1);
-});
-
-test('a block stops notes passing between two members in both directions, and only those two', async () => {
   const room = await podRoomOf(stage, 'c');
   const fromAmber = room.visible.find((post) => post.via?.username === 'Amber Fox');
   assert.ok(fromAmber);
-  await react('c', room, fromAmber.id, BLOCK_EMOJI);
+
+  // Staff reacting in someone's room, or an ordinary emoji, blocks nothing.
+  assert.equal(await react('admin', room, fromAmber.id, BLOCK_EMOJI), true);
+  assert.equal(await react('c', room, fromAmber.id, '👍'), false);
+  assert.equal((await db.query('select 1 from blocks')).length, 0);
+
+  assert.equal(await react('c', room, fromAmber.id, BLOCK_EMOJI), true);
   assert.match(lastPost(await deskOf(stage, 'c')), /no longer hear \*\*Amber Fox\*\*/);
   assert.match(lastPost(stage.staff), /Block\*\* in pod.*Coral Finch\*\* blocked \*\*Amber Fox/);
 
@@ -200,29 +398,98 @@ test('a block stops notes passing between two members in both directions, and on
   await speak('c');
   assert.equal(await count('a'), before.a, 'and Amber Fox no longer hears Coral Finch');
   assert.equal(await count('b'), before.b + 2);
+
+  // What `/pilot unblock` does.
+  assert.equal(await removeBlocks(db, await idOf('a'), await idOf('c')), 1);
+  await speak('a');
+  assert.equal(await count('c'), before.c + 1, 'they hear each other again');
 });
 
-test('closing a pod puts its members back on the waiting list with an empty pod room', async () => {
+test('removing a member on a report frees their seat for someone waiting, and they are not let back in', async () => {
+  const blue = await idOf('b');
+  const oldRoom = await podRoomOf(stage, 'b');
+  await reportForm('c', blue, 'none', 'Still at it.');
+  const reportId = secondReport + 2;
+  assert.match((await cardOf(reportId)).content, /Before this: 3 other reports about them, 1 warning\./);
+
+  assert.equal(await settle('admin', reportId, 'remove'), '');
+  const card = await cardOf(reportId);
+  assert.match(card.content, /· Removed from the pilot by <@admin>/);
+  assert.deepEqual(card.buttons, []);
+
+  assert.equal(oldRoom.deleted, true);
+  assert.equal((await memberByUser(db, server.id, 'b'))?.roomChannelId, null, 'no waiting room is made for them');
+  assert.match(lastPost(await deskOf(stage, 'b')), /Staff have removed you from the pilot/);
+  assert.match(lastPost(await deskOf(stage, 'c')), /Staff have reviewed your report and acted on it/);
+
+  // The seat goes straight to the person in the waiting room.
+  assert.deepEqual(await nicknames(), ['Amber Fox', 'Coral Finch', 'Zinc Lynx']);
+  const room = await podRoomOf(stage, 'a');
+  assert.match(allPosts(room), /\*\*Blue Heron\*\* is no longer in your pod\./);
+  assert.match(lastPost(room), /\*\*Zinc Lynx\*\* has joined your pod/);
+  assert.doesNotMatch(podCard(room)?.content ?? '', /Blue Heron/);
+  assert.match(lastPost(await podRoomOf(stage, 'z')), /Welcome to Pod: /);
+
+  assert.deepEqual(await counts(db, server.id), { signedUp: 3, waiting: 0, seated: 3, pods: 1 });
+  assert.match(await signUp(stage, 'b', { nickname: 'Blue Again', gender: 'man' }), /removed you from the pilot, so you cannot sign up again/);
+  await settlePods(guild, db);
+  assert.equal(await openSeat(db, blue), undefined, 'and they are never placed again');
+});
+
+test('erasing a member removes their rooms, their voice notes from other rooms and what says who they were', async () => {
+  const coral = await memberByUser(db, server.id, 'c');
+  assert.ok(coral);
+  const [room, desk] = [await podRoomOf(stage, 'c'), await deskOf(stage, 'c')];
+  const fromCoral = async (userId: string) =>
+    (await podRoomOf(stage, userId)).visible.filter((post) => post.via?.username === 'Coral Finch').length;
+  const copies = await fromCoral('a');
+  assert.ok(copies > 0);
+  const notes = async () => (await db.query('select id from notes where member_id = $1', [coral.id])).length;
+  const sent = await notes();
+
+  // Their notes were also relayed to Blue Heron, whose room has gone since, so only Amber Fox's copies remain to remove.
+  assert.equal(await eraseFromPilot(guild, db, coral), copies);
+  assert.equal(await fromCoral('a'), 0);
+  assert.ok(heard(await podRoomOf(stage, 'a')) > 0, "other people's notes stay");
+  assert.deepEqual([room.deleted, desk.deleted], [true, true]);
+  assert.equal(await memberByUser(db, server.id, 'c'), undefined);
+  assert.equal(await memberByNickname(db, server.id, 'Coral Finch'), undefined);
+  assert.equal((await db.query("select 1 from answers where survey = 'exit'")).length, 0, 'their survey answers are gone');
+  assert.deepEqual(await keepPickSummaries(db, server.id), []);
+  assert.equal(await notes(), sent, 'the count of notes stays, with nothing to say whose they were');
+
+  assert.deepEqual(await nicknames(), ['Amber Fox', 'Zinc Lynx']);
+  assert.match(lastPost(await podRoomOf(stage, 'z')), /\*\*Coral Finch\*\* is no longer in your pod/);
+  assert.deepEqual(await counts(db, server.id), { signedUp: 2, waiting: 0, seated: 2, pods: 1 });
+});
+
+test('closing a pod sends its members to waiting rooms, and they are placed again by themselves', async () => {
   const oldRoom = await podRoomOf(stage, 'a');
   const desk = await deskOf(stage, 'a');
   const members = await closePod(db, server.id, podId);
-  assert.equal(members?.length, 3);
+  assert.equal(members?.length, 2);
   assert.equal(await closePod(db, server.id, podId), undefined, 'it cannot be closed twice');
   for (const member of members ?? []) await resetPodRoom(guild, db, member.id, 'Your pod has been closed.');
+  await settlePods(guild, db);
 
   assert.equal(oldRoom.deleted, true);
   assert.equal(desk.deleted, false, 'the front desk stays');
   assert.match(allPosts(desk), /Your pod has been closed\./);
   const fresh = await podRoomOf(stage, 'a');
   assert.equal(fresh.name, 'waiting-room');
-  // With no pod left open, the four who are waiting are enough to open pods again.
-  assert.match(lastPost(fresh), /Waiting room.*\*\*4\*\* people have signed up\. Pods are about to open/s);
-  // The three from the pod join Zinc Lynx, who was already waiting.
-  assert.equal((await waitingMembers(db, server.id)).length, 4);
-  assert.deepEqual(await counts(db, server.id), { signedUp: 4, waiting: 4, seated: 0, pods: 0 });
+  // Pods have opened before, so the two of them count towards the next pod rather than the launch number.
+  assert.match(lastPost(fresh), /Waiting room.*\*\*2 of 3\*\* people are waiting for the next pod/s);
+  assert.equal((await waitingMembers(db, server.id)).length, 2);
+  assert.deepEqual(await counts(db, server.id), { signedUp: 2, waiting: 2, seated: 0, pods: 0 });
 
   // A note sent now is held back: nobody is in a pod.
   const note = server.message('a', fresh, { voiceSeconds: 5 });
   await handleRoomMessage(note, db);
   assert.equal(note.removed, true);
+
+  // A third person arriving completes a pod, which opens without staff doing anything.
+  await signUp(stage, 'y', { nickname: 'Yew Stoat', gender: 'man' });
+  assert.deepEqual(await counts(db, server.id), { signedUp: 3, waiting: 0, seated: 3, pods: 1 });
+  assert.match(lastPost(await podRoomOf(stage, 'a')), /\*\*Pod: .+ is open\.\*\*/);
+  assert.match(allPosts(stage.staff), /Opened from the waiting room:/);
 });

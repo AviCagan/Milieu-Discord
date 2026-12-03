@@ -111,6 +111,13 @@ export function createFrontChannels(guild: Guild): Promise<{ intake: TextChannel
   });
 }
 
+/** A channel only staff and the bot can see, such as the one where reports are settled. */
+export function createStaffChannel(guild: Guild, name: string): Promise<TextChannel> {
+  return inTurn(guild.id, () =>
+    guild.channels.create({ name, type: ChannelType.GuildText, permissionOverwrites: hiddenExceptBot(guild) }),
+  );
+}
+
 /** A text channel by id, or null if it is gone. */
 export async function fetchRoom(guild: Guild, channelId: string | null): Promise<TextChannel | null> {
   if (!channelId) return null;

@@ -2,20 +2,34 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import type { ButtonInteraction } from 'discord.js';
 import type { Db } from '../src/db/client.js';
-import { addPrompt, getGuildSettings, memberByUser, openSeat, podRoster } from '../src/db/store.js';
-import { VOTE_PREFIX, handleVoteButton, runHabitSweep } from '../src/habit.js';
+import {
+  addBlock,
+  addPrompt,
+  counts,
+  getGuildSettings,
+  memberByUser,
+  openSeat,
+  podName,
+  podRoster,
+  removeBlocks,
+  waitingMembers,
+} from '../src/db/store.js';
+import { handleBack, runHabitSweep } from '../src/habit.js';
 import { handleLeave } from '../src/members.js';
+import { settlePods } from '../src/placement.js';
+import { podChannelName } from '../src/podNames.js';
 import { openPods } from '../src/pods.js';
 import { latestVoiceNoteBy, sendDuePrompts } from '../src/prompts.js';
 import { handleRoomMessage } from '../src/relay.js';
 import { testDb } from './helpers/db.js';
 import { FakeServer } from './helpers/discord.js';
-import { allPosts, deskOf, lastPost, podCard, podRoomOf, setUp, signUp, type Stage } from './helpers/scenario.js';
+import { allPosts, deskOf, heard, lastPost, podCard, podRoomOf, setUp, signUp, type Stage } from './helpers/scenario.js';
 
 /**
- * A second story: one pod of three, with two more people on the waiting list. It follows a
- * member going quiet through the nudges, the inactive mark, the vote and the replacement,
- * then prompts. Time is moved by hand: notes carry the time they were "sent".
+ * A second story, in pods of three: people who arrive after launch wait together, a member who
+ * goes quiet is nudged and then moved to a waiting room as inactive, comes back, new pods form
+ * by themselves, and two pods that have shrunk are combined. Then prompts. Time is moved by
+ * hand: notes carry the time they were "sent".
  */
 
 let db: Db;
@@ -23,7 +37,7 @@ let stage: Stage;
 const server = new FakeServer();
 const guild = server.guild;
 let start: Date;
-let podId: number;
+let firstPod: number;
 
 const NAMES: Record<string, string> = {
   a: 'Amber Fox',
@@ -31,33 +45,43 @@ const NAMES: Record<string, string> = {
   c: 'Coral Finch',
   d: 'Dusty Owl',
   e: 'Ember Wolf',
+  f: 'Fern Otter',
+  g: 'Gold Wren',
+  h: 'Hazel Moth',
+  i: 'Ivory Lark',
 };
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const later = (ms: number) => new Date(start.getTime() + ms);
 
+const idOf = async (userId: string) => (await memberByUser(db, server.id, userId))?.id ?? 0;
+const podOf = async (userId: string) => (await openSeat(db, await idOf(userId)))?.podId;
 // Sorted, because the order of seats within a pod carries no meaning.
-const nicknames = async () => (await podRoster(db, podId)).map((mate) => mate.nickname).sort();
+const nicknames = async (podId: number) => (await podRoster(db, podId)).map((mate) => mate.nickname).sort();
 const join = (userId: string) => signUp(stage, userId, { nickname: NAMES[userId] ?? userId, gender: 'woman' });
 
 /** A voice note from this person, sent at the given moment. */
-async function speak(userId: string, at: Date): Promise<void> {
+async function speak(userId: string, at: Date = new Date()): Promise<void> {
   await handleRoomMessage(server.message(userId, await podRoomOf(stage, userId), { voiceSeconds: 10, at }), db);
 }
 
-async function vote(userId: string, voteId: string, choice: 'keep' | 'replace'): Promise<string> {
-  let reply = '';
-  await handleVoteButton(
+/** Press "I'm back" in this person's waiting room. Returns what they were told. */
+async function back(userId: string): Promise<string> {
+  let told = '';
+  const say = async (message: string | { content: string }) => void (told = typeof message === 'string' ? message : message.content);
+  await handleBack(
     {
-      customId: `${VOTE_PREFIX}${voteId}:${choice}`,
+      channelId: (await podRoomOf(stage, userId)).id,
       guildId: server.id,
       guild,
       user: { id: userId },
-      reply: async (message: { content: string }) => void (reply = message.content),
+      reply: say,
+      deferReply: async () => undefined,
+      editReply: say,
     } as unknown as ButtonInteraction<'cached'>,
     db,
   );
-  return reply;
+  return told;
 }
 
 before(async () => {
@@ -66,19 +90,19 @@ before(async () => {
   for (const userId of Object.keys(NAMES)) server.join(userId);
   for (const userId of ['a', 'b', 'c']) await join(userId);
   const { settings } = await getGuildSettings(db, server.id);
-  podId = (await openPods(guild, db, settings, 1)).opened[0]?.podId ?? 0;
+  firstPod = (await openPods(guild, db, settings, 1)).opened[0]?.podId ?? 0;
   start = new Date();
 });
 after(() => db.close());
 
-test('people who sign up while every pod is full wait', async () => {
+test('people who sign up once pods are open wait together, and see how many are waiting', async () => {
   await join('d');
   await join('e');
-  assert.equal(await openSeat(db, (await memberByUser(db, server.id, 'd'))?.id ?? 0), undefined);
+  assert.equal(await podOf('d'), undefined);
   const room = await podRoomOf(stage, 'd');
   assert.equal(room.name, 'waiting-room');
-  assert.match(lastPost(room), /\*\*2 of 3\*\* people are waiting for the next pod/);
-  assert.doesNotMatch(lastPost(stage.staff), /enough for a new pod/, 'two waiting is not yet a pod of three');
+  assert.match(lastPost(room), /\*\*2 of 3\*\* people are waiting for the next pod\. It opens by itself when it is full/);
+  assert.match(lastPost(await podRoomOf(stage, 'e')), /\*\*2 of 3\*\* people are waiting/);
 });
 
 test('a quiet member is nudged at their front desk at two days and again at three, once each', async () => {
@@ -101,49 +125,33 @@ test('a quiet member is nudged at their front desk at two days and again at thre
   await speak('b', later(72 * HOUR));
   await runHabitSweep(guild, db, later(73 * HOUR));
   assert.match(lastPost(desk), /three days/i);
+  assert.deepEqual(await nicknames(firstPod), ['Amber Fox', 'Blue Heron', 'Coral Finch'], 'nobody is moved before five days');
 });
 
-let voteId = '';
-
-test('after a week of silence the member shows as inactive and the rest of the pod is asked to vote', async () => {
-  await speak('a', later(7 * DAY));
-  await speak('b', later(7 * DAY));
-  await runHabitSweep(guild, db, later(7 * DAY + HOUR));
-
-  assert.match(podCard(await podRoomOf(stage, 'a'))?.content ?? '', /\*\*Coral Finch\*\* · no notes yet · \*\*inactive\*\*/);
-  assert.match(allPosts(stage.staff), /Coral Finch\*\* is inactive/);
-
-  for (const voter of ['a', 'b']) {
-    assert.match(allPosts(await deskOf(stage, voter)), /Coral Finch\*\* has not sent a voice note for a week.*everyone.*Replace/s);
-  }
-  assert.doesNotMatch(allPosts(await deskOf(stage, 'c')), /seat go to someone new/, 'the member being voted on is not asked');
-
-  const [row] = await db.query<{ id: number }>('select id from votes where outcome is null');
-  voteId = String(row?.id);
-  await runHabitSweep(guild, db, later(7 * DAY + 2 * HOUR));
-  assert.equal((await db.query('select id from votes')).length, 1, 'a second sweep does not open a second vote');
-});
-
-test('the seat changes only when every pod-mate votes Replace', async () => {
-  assert.match(await vote('a', voteId, 'replace'), /recorded: \*\*Replace\*\*/);
-  assert.deepEqual(await nicknames(), ['Amber Fox', 'Blue Heron', 'Coral Finch']);
-  await vote('b', voteId, 'keep');
-  assert.deepEqual(await nicknames(), ['Amber Fox', 'Blue Heron', 'Coral Finch'], 'one Keep is enough to keep the seat');
-  assert.match(await vote('c', voteId, 'replace'), /not yours to cast/, 'the member being voted on has no vote');
-
+test('after five days of silence a member is moved to a waiting room and given the inactive role', async () => {
   const oldRoom = await podRoomOf(stage, 'c');
   const desk = await deskOf(stage, 'c');
-  await vote('b', voteId, 'replace');
-  assert.deepEqual(await nicknames(), ['Amber Fox', 'Blue Heron', 'Dusty Owl'], 'the first person waiting takes the seat');
-  assert.match(await vote('a', voteId, 'keep'), /vote is over/);
+  await speak('a', later(5 * DAY));
+  await speak('b', later(5 * DAY));
+  await runHabitSweep(guild, db, later(5 * DAY + HOUR));
 
-  // The replaced member keeps their front desk, is told why, and gets an empty pod room.
+  // Their pod room and its notes go; a waiting room takes its place, with a way back.
   assert.equal(oldRoom.deleted, true);
   assert.equal(desk.deleted, false);
-  assert.match(allPosts(desk), /gave your seat to someone new/);
   const waitingRoom = await podRoomOf(stage, 'c');
   assert.equal(waitingRoom.name, 'waiting-room');
-  assert.match(lastPost(waitingRoom), /\*\*2 of 3\*\* people are waiting for the next pod/);
+  assert.match(lastPost(waitingRoom), /moved here after 5 days without a voice note/);
+  assert.deepEqual(waitingRoom.visible.at(-1)?.buttons, ['I’m back']);
+  assert.match(allPosts(desk), /moved to the waiting room after 5 days without a voice note/);
+  assert.deepEqual(server.rolesOf('c'), ['inactive']);
+  assert.deepEqual(server.rolesOf('a'), []);
+
+  assert.match(allPosts(await podRoomOf(stage, 'a')), /\*\*Coral Finch\*\* has gone quiet and is no longer in your pod/);
+  assert.match(allPosts(stage.staff), /\*\*Coral Finch\*\* was moved from pod \d+ \(.+\) to the waiting room as inactive/);
+});
+
+test('the freed seat goes to someone who was waiting, and the inactive member is not counted as waiting', async () => {
+  assert.deepEqual(await nicknames(firstPod), ['Amber Fox', 'Blue Heron', 'Dusty Owl'], 'the first person waiting takes the seat');
 
   // The newcomer sees the pod and is asked to say hello; the others are told who joined.
   const newcomer = await podRoomOf(stage, 'd');
@@ -152,73 +160,122 @@ test('the seat changes only when every pod-mate votes Replace', async () => {
   assert.equal(newcomer.name, (await podRoomOf(stage, 'a')).name, "the newcomer's room takes the pod's name");
   assert.doesNotMatch(allPosts(newcomer), /Waiting room/);
   assert.match(lastPost(await podRoomOf(stage, 'a')), /\*\*Dusty Owl\*\* has joined your pod/);
-  assert.match(allPosts(await deskOf(stage, 'a')), /seat will go to someone new/);
-  assert.match(allPosts(stage.staff), /voted to replace \*\*Coral Finch\*\*/);
+  assert.doesNotMatch(podCard(await podRoomOf(stage, 'a'))?.content ?? '', /Coral Finch/);
+
+  assert.deepEqual((await waitingMembers(db, server.id)).map((member) => member.nickname), ['Ember Wolf']);
+  assert.deepEqual(await counts(db, server.id), { signedUp: 5, waiting: 1, seated: 3, pods: 1 });
+  assert.match(lastPost(await podRoomOf(stage, 'e')), /\*\*1 of 3\*\* people are waiting/);
 });
 
-test('someone voted out of a pod is not put back into it when another seat frees', async () => {
+test('an inactive member is passed over for a free seat until they press "I’m back"', async () => {
   await handleLeave(guild, 'a', db);
-  assert.deepEqual(await nicknames(), ['Blue Heron', 'Dusty Owl', 'Ember Wolf']);
-  assert.equal(await openSeat(db, (await memberByUser(db, server.id, 'c'))?.id ?? 0), undefined);
+  assert.deepEqual(await nicknames(firstPod), ['Blue Heron', 'Dusty Owl', 'Ember Wolf'], 'the seat skips Coral Finch');
+
+  assert.match(await back('c'), /Welcome back/);
+  assert.deepEqual(server.rolesOf('c'), [], 'the inactive role is lifted');
+  assert.match(allPosts(stage.staff), /\*\*Coral Finch\*\* is back and waiting for a pod/);
+  const waitingRoom = await podRoomOf(stage, 'c');
+  assert.match(lastPost(waitingRoom), /signed up as \*\*Coral Finch\*\*.*\*\*1 of 3\*\* people are waiting/s);
+  assert.deepEqual(waitingRoom.visible.at(-1)?.buttons, [], 'the button goes once it has been used');
+  assert.match(await back('c'), /already on the waiting list/);
+  assert.match(await back('d'), /already on the waiting list/, 'someone in a pod has nothing to come back from');
 });
 
-test('a note from an inactive member cancels the vote about them', async () => {
-  // Everyone but Blue Heron keeps talking for another week.
-  const week2 = 14 * DAY + 2 * HOUR;
-  await speak('d', later(week2));
-  await speak('e', later(week2));
-  await runHabitSweep(guild, db, later(week2 + HOUR));
-  assert.match(allPosts(await deskOf(stage, 'd')), /Blue Heron\*\* has not sent a voice note for a week/);
-
-  await speak('b', later(week2 + 2 * HOUR));
-  // The vote message itself is rewritten.
-  assert.match(allPosts(await deskOf(stage, 'd')), /Blue Heron\*\* is back, so the vote is cancelled/);
-  assert.doesNotMatch(allPosts(await deskOf(stage, 'd')), /Blue Heron\*\* has not sent a voice note for a week/);
-  assert.doesNotMatch(podCard(await podRoomOf(stage, 'd'))?.content ?? '', /inactive/);
-  assert.deepEqual(await nicknames(), ['Blue Heron', 'Dusty Owl', 'Ember Wolf']);
+test('someone who came back can take a seat in the pod they were moved out of', async () => {
+  await handleLeave(guild, 'b', db);
+  assert.deepEqual(await nicknames(firstPod), ['Coral Finch', 'Dusty Owl', 'Ember Wolf']);
+  const room = await podRoomOf(stage, 'c');
+  assert.equal(room.name, (await podRoomOf(stage, 'd')).name);
+  assert.equal(heard(room), 0, 'the notes from their first time in the pod are not brought back');
 });
 
-test('a vote that runs out of time keeps the member, and the pod is not asked again for a week', async () => {
-  const week3 = 21 * DAY + 4 * HOUR;
-  await speak('b', later(week3));
-  await speak('e', later(week3));
-  await runHabitSweep(guild, db, later(week3 + HOUR)); // Dusty Owl last spoke a week ago
-  assert.match(allPosts(await deskOf(stage, 'b')), /Dusty Owl\*\* has not sent a voice note for a week/);
+let secondPod = 0;
 
-  await runHabitSweep(guild, db, later(week3 + 50 * HOUR));
-  assert.match(allPosts(await deskOf(stage, 'b')), /vote is over\. \*\*Dusty Owl\*\* keeps their seat/);
-  assert.ok((await nicknames()).includes('Dusty Owl'));
+test('once pods are open, a full waiting room becomes a new pod by itself', async () => {
+  await join('f');
+  await join('g');
+  assert.equal(await podOf('g'), undefined);
+  assert.match(lastPost(await podRoomOf(stage, 'f')), /\*\*2 of 3\*\* people are waiting/);
 
-  const before = (await db.query('select id from votes')).length;
-  await speak('b', later(week3 + 3 * DAY));
-  await speak('e', later(week3 + 3 * DAY));
-  await runHabitSweep(guild, db, later(week3 + 3 * DAY + HOUR));
-  assert.equal((await db.query('select id from votes')).length, before, 'no new vote three days later');
+  await join('h');
+  secondPod = (await podOf('h')) ?? 0;
+  assert.notEqual(secondPod, firstPod);
+  assert.deepEqual(await nicknames(secondPod), ['Fern Otter', 'Gold Wren', 'Hazel Moth']);
+  const room = await podRoomOf(stage, 'f');
+  assert.equal(room.name, podChannelName(await podName(db, secondPod)));
+  assert.match(lastPost(room), /\*\*Pod: .+ is open\.\*\*/);
+  assert.ok(podCard(room)?.pinned);
+  assert.match(allPosts(stage.staff), new RegExp(`Opened from the waiting room:\\nPod ${secondPod} · .+: female, (narrow|any) age, 3 members`));
+  assert.deepEqual(await counts(db, server.id), { signedUp: 6, waiting: 0, seated: 6, pods: 2 });
 });
 
-test('a typed prompt reaches every pod room once, and nobody on the waiting list', async () => {
+test('two pods that have shrunk and together make one full pod are combined under a new name', async () => {
+  await speak('c');
+  await speak('g');
+  const kept = heard(await podRoomOf(stage, 'h'));
+  assert.equal(kept, 1);
+
+  // The first pod falls to one member and the second to two. A block between two of them holds the pods apart.
+  await handleLeave(guild, 'd', db);
+  await handleLeave(guild, 'e', db);
+  await addBlock(db, await idOf('c'), await idOf('g'));
+  await handleLeave(guild, 'f', db);
+  assert.deepEqual([await podOf('c'), await podOf('g')], [firstPod, secondPod], 'members who have blocked each other are not combined');
+
+  await removeBlocks(db, await idOf('c'), await idOf('g'));
+  const oldName = (await podRoomOf(stage, 'g')).name;
+  await settlePods(guild, db, 7);
+
+  const combined = (await podOf('c')) ?? 0;
+  assert.ok(combined !== firstPod && combined !== secondPod, 'the combined pod is a new pod');
+  assert.deepEqual(await nicknames(combined), ['Coral Finch', 'Gold Wren', 'Hazel Moth']);
+  assert.deepEqual(await counts(db, server.id), { signedUp: 3, waiting: 0, seated: 3, pods: 1 });
+
+  const name = await podName(db, combined);
+  for (const userId of ['c', 'g', 'h']) {
+    const room = await podRoomOf(stage, userId);
+    assert.equal(room.name, podChannelName(name));
+    assert.notEqual(room.name, oldName);
+    assert.match(lastPost(room), new RegExp(`Your pod has joined with another to make Pod: ${name}`));
+    const cards = room.visible.filter((post) => post.pinned && post.content.startsWith('**Pod: '));
+    assert.equal(cards.length, 1, 'the old pod card is replaced by the new one');
+    // The order of names on a card carries no meaning.
+    for (const mate of ['Coral Finch', 'Gold Wren', 'Hazel Moth']) assert.match(cards[0]?.content ?? '', new RegExp(mate));
+  }
+  assert.equal(heard(await podRoomOf(stage, 'h')), kept, 'everyone keeps their room and what they had heard');
+  assert.match(allPosts(stage.staff), new RegExp(`Pods ${firstPod} and ${secondPod} were combined into pod ${combined} \\(${name}\\)`));
+
+  // Notes now pass between people who started in different pods.
+  await speak('c');
+  assert.equal(heard(await podRoomOf(stage, 'h')), kept + 1);
+  assert.equal(heard(await podRoomOf(stage, 'g')), 1);
+});
+
+test('a typed prompt reaches every pod room once, and nobody in a waiting room', async () => {
+  await join('i');
   const now = new Date();
   await addPrompt(db, { guildId: server.id, podId: null, body: 'What made you smile today?', voice: null, sendAt: now, createdBy: 'admin' });
   await sendDuePrompts(guild, db, now);
-  for (const seated of ['b', 'd', 'e']) {
+  for (const seated of ['c', 'g', 'h']) {
     assert.equal(lastPost(await podRoomOf(stage, seated)), '**Prompt:** What made you smile today?');
   }
-  assert.doesNotMatch(allPosts(await podRoomOf(stage, 'c')), /Prompt/, 'Coral Finch is waiting, not in a pod');
+  assert.doesNotMatch(allPosts(await podRoomOf(stage, 'i')), /Prompt/, 'Ivory Lark is waiting, not in a pod');
   assert.match(lastPost(stage.staff), /reached 3 room\(s\)/);
 
-  const posts = (await podRoomOf(stage, 'b')).visible.length;
+  const posts = (await podRoomOf(stage, 'c')).visible.length;
   await sendDuePrompts(guild, db, new Date());
-  assert.equal((await podRoomOf(stage, 'b')).visible.length, posts, 'it is not sent a second time');
+  assert.equal((await podRoomOf(stage, 'c')).visible.length, posts, 'it is not sent a second time');
 });
 
 test('a prompt set for later waits for its time', async () => {
   const now = new Date();
   const inAnHour = new Date(now.getTime() + HOUR);
+  const podId = (await podOf('c')) ?? 0;
   await addPrompt(db, { guildId: server.id, podId, body: 'Later prompt', voice: null, sendAt: inAnHour, createdBy: 'admin' });
   await sendDuePrompts(guild, db, now);
-  assert.doesNotMatch(lastPost(await podRoomOf(stage, 'b')), /Later prompt/);
+  assert.doesNotMatch(lastPost(await podRoomOf(stage, 'c')), /Later prompt/);
   await sendDuePrompts(guild, db, new Date(inAnHour.getTime() + 1000));
-  assert.match(lastPost(await podRoomOf(stage, 'b')), /Later prompt/);
+  assert.match(lastPost(await podRoomOf(stage, 'c')), /Later prompt/);
 });
 
 test('a prompt recorded in the staff channel arrives in pods as a voice note', async () => {
@@ -239,6 +296,6 @@ test('a prompt recorded in the staff channel arrives in pods as a voice note', a
     createdBy: 'admin',
   });
   await sendDuePrompts(guild, db, now);
-  const arrived = (await podRoomOf(stage, 'e')).visible.at(-1);
+  const arrived = (await podRoomOf(stage, 'h')).visible.at(-1);
   assert.deepEqual(arrived?.via, { username: 'Prompt', avatarURL: 'https://cdn.discordapp.com/embed/avatars/0.png', voiceNote: true });
 });

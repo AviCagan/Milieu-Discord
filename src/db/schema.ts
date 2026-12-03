@@ -191,6 +191,39 @@ const MIGRATIONS: { name: string; statements: string[] }[] = [
       `alter table members add column waiting_message_id text`,
     ],
   },
+  {
+    name: '006_reports_inactivity_and_combining',
+    statements: [
+      // A member who goes quiet is moved out of their pod and marked inactive until they return.
+      `alter table members add column inactive_since timestamptz`,
+      // Set when staff remove someone from the pilot; they are not placed in a pod again.
+      `alter table members add column removed_at timestamptz`,
+      `alter table guild_settings add column reports_channel_id text`,
+      `alter table guild_settings add column inactive_role_id text`,
+      // The replace vote, reporting by reaction and calls are no longer part of the bot.
+      `drop table ballots`,
+      `drop table votes`,
+      `drop table reports`,
+      `drop table if exists calls`,
+      `alter table seats drop column inactive_since`,
+      // A report names a pod-mate and, usually, one of their voice notes, and staff settle it.
+      `alter table member_reports add column note_id integer references notes (id)`,
+      `alter table member_reports add column status text not null default 'open'
+         check (status in ('open', 'warned', 'removed', 'dismissed'))`,
+      `alter table member_reports add column handled_by text`,
+      `alter table member_reports add column handled_at timestamptz`,
+      `alter table member_reports add column card_message_id text`,
+      // At the two-week check-in a member can name the pod-mates they would most like to stay with.
+      `create table keep_picks (
+        member_id integer not null references members (id),
+        picked_id integer not null references members (id),
+        pod_id integer not null references pods (id),
+        picked_at timestamptz not null default now(),
+        primary key (member_id, picked_id, pod_id)
+      )`,
+      `alter table keep_picks enable row level security`,
+    ],
+  },
 ];
 
 export async function migrate(db: Db): Promise<string[]> {

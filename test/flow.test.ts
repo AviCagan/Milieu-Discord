@@ -217,16 +217,54 @@ test('when someone leaves the server both their rooms go, and their pod no longe
   assert.equal(heard(await podRoomOf(stage, 'u2')), 2);
 });
 
-test('someone who comes back gets fresh rooms and waits for the next pod', async () => {
+test('someone who comes back to the server gets fresh rooms and takes the free seat in their old pod', async () => {
   await handleJoin(server.join('u3'), db);
   const room = await podRoomOf(stage, 'u3');
-  assert.equal(room.name, 'waiting-room');
-  assert.match(lastPost(room), /signed up as \*\*Coral Finch\*\*.*\*\*1 of 3\*\* people are waiting for the next pod/s);
+  assert.equal(room.name, (await podRoomOf(stage, 'u1')).name);
+  assert.match(lastPost(room), /Welcome to Pod: .+joining a pod that is already talking/);
+  assert.match(podCard(room)?.content ?? '', /Coral Finch\*\* \(you\)/);
+  assert.match(lastPost(await podRoomOf(stage, 'u1')), /\*\*Coral Finch\*\* has joined your pod/);
   assert.match(allPosts(await deskOf(stage, 'u3')), /Front desk/);
-  assert.equal(heard(room), 0, "none of the old pod's notes are in the new room");
+  assert.equal(heard(room), 0, 'none of the notes from before they left are in the new room');
+  assert.equal(server.named('waiting-room').length, 0);
 
   // Someone who never signed up gets no rooms by joining; they start at the shared channel.
-  const rooms = server.named('waiting-room').length;
   await handleJoin(server.join('newcomer'), db);
-  assert.equal(server.named('waiting-room').length, rooms);
+  assert.equal(server.named('waiting-room').length, 0);
+  assert.deepEqual(await counts(db, server.id), { signedUp: 6, waiting: 0, seated: 6, pods: 2 });
+});
+
+test('after launch, new sign-ups wait until there are enough for a pod, which then opens without staff', async () => {
+  for (const userId of ['u7', 'u8', 'u9']) server.join(userId);
+  await signUp(stage, 'u7', { nickname: 'Gold Wren', gender: 'man' });
+  await signUp(stage, 'u8', { nickname: 'Hazel Moth', gender: 'man' });
+  const waiting = await podRoomOf(stage, 'u7');
+  assert.equal(waiting.name, 'waiting-room');
+  assert.match(lastPost(waiting), /\*\*2 of 3\*\* people are waiting for the next pod/);
+  assert.doesNotMatch(allPosts(stage.staff), /Opened from the waiting room/);
+
+  await signUp(stage, 'u9', { nickname: 'Ivory Lark', gender: 'man' });
+  assert.deepEqual(await counts(db, server.id), { signedUp: 9, waiting: 0, seated: 9, pods: 3 });
+  const room = await podRoomOf(stage, 'u7');
+  assert.match(room.name, /^pod-/);
+  // The order of names on a card carries no meaning.
+  for (const name of ['Gold Wren', 'Hazel Moth', 'Ivory Lark']) assert.match(podCard(room)?.content ?? '', new RegExp(name));
+  assert.match(lastPost(room), /\*\*Pod: .+ is open\.\*\*/);
+  assert.match(lastPost(stage.staff), /Opened from the waiting room:\nPod \d+ · .+: male, (narrow|any) age, 3 members/);
+});
+
+test('two people signing up at the same moment are not both given the one free seat', async () => {
+  const seat = await openSeat(db, (await memberByUser(db, server.id, 'u1'))?.id ?? 0);
+  assert.ok(seat);
+  for (const userId of ['u10', 'u11']) server.join(userId);
+  await handleLeave(guild, 'u1', db);
+  assert.equal((await podRoster(db, seat.podId)).length, 2);
+
+  await Promise.all([
+    signUp(stage, 'u10', { nickname: 'Jade Swift', gender: 'woman' }),
+    signUp(stage, 'u11', { nickname: 'Kelp Robin', gender: 'woman' }),
+  ]);
+  assert.equal((await podRoster(db, seat.podId)).length, 3, 'the pod is full, not over-full');
+  assert.deepEqual(await counts(db, server.id), { signedUp: 10, waiting: 1, seated: 9, pods: 3 });
+  assert.equal(server.named('waiting-room').length, 1);
 });

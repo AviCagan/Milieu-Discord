@@ -15,16 +15,37 @@ import {
   memberByUser,
   openSeat,
   otherCopies,
+  addBlock,
+  addReport,
+  anyBlockAmong,
+  blockedWith,
+  combinePods,
+  eraseMember,
+  getReport,
+  hasLaunched,
+  memberById,
+  memberByNickname,
+  noteCopiesBy,
   podActivity,
   podName,
   podRoster,
+  podlessMembers,
+  podsWithSpace,
+  recentNotesHeard,
   recordNote,
+  removeBlocks,
+  reportHistory,
   saveAnswer,
   saveSettings,
+  seatMember,
   setCardMessage,
+  setInactive,
   setLastDigestOn,
+  setRemoved,
+  setReportsChannel,
   setRoom,
   setStaffChannel,
+  settleReport,
   usedPodNames,
   waitingMembers,
   type IntakeAnswers,
@@ -166,8 +187,8 @@ test('leaving a pod frees the seat, and leaving the server takes the member off 
   const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a, b), ['Warm Lantern']));
   assert.ok(pod);
 
-  assert.equal(await endSeat(db, a.id, 'voted out'), pod.podId);
-  assert.equal(await endSeat(db, a.id, 'voted out'), undefined, 'there is no second seat to end');
+  assert.equal(await endSeat(db, a.id, 'left the pod'), pod.podId);
+  assert.equal(await endSeat(db, a.id, 'left the pod'), undefined, 'there is no second seat to end');
   assert.deepEqual((await podRoster(db, pod.podId)).map((mate) => mate.nickname), ['Blue Heron']);
   assert.deepEqual((await waitingMembers(db, guild)).map((m) => m.nickname), ['Amber Fox']);
 
@@ -254,7 +275,7 @@ test('pod activity counts notes, audio and active members in each window', async
   assert.equal(activity.ageRecipe, 'narrow');
 
   // Someone who has left the pod no longer counts as one of its active members.
-  await endSeat(db, a.id, 'voted out');
+  await endSeat(db, a.id, 'left the pod');
   const [afterLeaving] = await podActivity(db, guild, now);
   assert.equal(afterLeaving?.activeLastDay, 0);
   assert.equal(afterLeaving?.seated, 2);
@@ -268,4 +289,197 @@ test('a survey answer can be changed, and the latest one is kept', async () => {
   await saveAnswer(db, { ...answer, value: 4 });
   const rows = await db.query<{ value: number }>('select value from answers where member_id = $1', [member.id]);
   assert.deepEqual(rows.map((row) => row.value), [4]);
+});
+
+test('someone marked inactive or removed by staff is not waiting for a seat', async () => {
+  const guild = newGuild();
+  const a = await signUp(guild, 'a', 'Amber Fox');
+  const b = await signUp(guild, 'b', 'Blue Heron');
+  const c = await signUp(guild, 'c', 'Coral Finch');
+  assert.equal(await hasLaunched(db, guild), false);
+
+  await setInactive(db, b.id, new Date());
+  assert.deepEqual((await waitingMembers(db, guild)).map((m) => m.nickname), ['Amber Fox', 'Coral Finch']);
+  // An inactive member still has a waiting room, so is still listed among the podless.
+  assert.deepEqual((await podlessMembers(db, guild)).map((m) => [m.nickname, m.inactive]), [
+    ['Amber Fox', false],
+    ['Blue Heron', true],
+    ['Coral Finch', false],
+  ]);
+  assert.deepEqual(await counts(db, guild), { signedUp: 3, waiting: 2, seated: 0, pods: 0 });
+
+  await setRemoved(db, c.id, new Date());
+  assert.equal((await memberById(db, c.id))?.removed, true);
+  assert.deepEqual((await podlessMembers(db, guild)).map((m) => m.nickname), ['Amber Fox', 'Blue Heron']);
+  assert.deepEqual(await counts(db, guild), { signedUp: 2, waiting: 1, seated: 0, pods: 0 });
+
+  await setInactive(db, b.id, null);
+  assert.deepEqual((await waitingMembers(db, guild)).map((m) => m.nickname), ['Amber Fox', 'Blue Heron']);
+  assert.equal((await memberByNickname(db, guild, '  blue heron '))?.id, b.id, 'a nickname is found whatever its capitals');
+  assert.equal(await memberByNickname(db, guild, 'Nobody Here'), undefined);
+
+  await db.transaction((tx) => createPods(tx, guild, plan(a), ['Warm Lantern']));
+  assert.equal(await hasLaunched(db, guild), true);
+});
+
+test('a block cuts both ways and can be lifted', async () => {
+  const guild = newGuild();
+  const a = await signUp(guild, 'a', 'Amber Fox');
+  const b = await signUp(guild, 'b', 'Blue Heron');
+  const c = await signUp(guild, 'c', 'Coral Finch');
+  assert.equal(await addBlock(db, a.id, b.id), true);
+  assert.equal(await addBlock(db, a.id, b.id), false, 'the same block is not added twice');
+  assert.deepEqual([...(await blockedWith(db, a.id))], [b.id]);
+  assert.deepEqual([...(await blockedWith(db, b.id))], [a.id]);
+  assert.deepEqual([...(await blockedWith(db, c.id))], []);
+  assert.equal(await anyBlockAmong(db, [a.id, b.id, c.id]), true);
+  assert.equal(await anyBlockAmong(db, [a.id, c.id]), false);
+  assert.equal(await anyBlockAmong(db, [a.id]), false);
+
+  assert.equal(await removeBlocks(db, b.id, a.id), 1, 'either of the two can be named first');
+  assert.equal(await removeBlocks(db, b.id, a.id), 0);
+  assert.equal(await anyBlockAmong(db, [a.id, b.id, c.id]), false);
+});
+
+test('a report is opened, warned at most once, then removed or dismissed, and each step is final', async () => {
+  const guild = newGuild();
+  const a = await signUp(guild, 'a', 'Amber Fox');
+  const b = await signUp(guild, 'b', 'Blue Heron');
+  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a, b), ['Warm Lantern']));
+  assert.ok(pod);
+  await setReportsChannel(db, guild, 'reports-1');
+  assert.equal((await getGuildSettings(db, guild)).reportsChannelId, 'reports-1');
+
+  const report = await addReport(db, { reporterId: a.id, reportedId: b.id, podId: pod.podId, noteId: null, details: 'Rude.' });
+  assert.deepEqual(
+    [report.status, report.details, report.noteId, report.handledBy, report.cardMessageId],
+    ['open', 'Rude.', null, null, null],
+  );
+  const now = new Date();
+  assert.equal(await settleReport(db, report.reportId, 'warned', 'staff-1', now), true);
+  assert.equal(await settleReport(db, report.reportId, 'warned', 'staff-2', now), false, 'one warning per report');
+  assert.deepEqual(await reportHistory(db, b.id), { reports: 1, warnings: 1 });
+  assert.equal(await settleReport(db, report.reportId, 'removed', 'staff-2', now), true, 'a warning can be followed by removal');
+  assert.equal(await settleReport(db, report.reportId, 'dismissed', 'staff-1', now), false, 'a removal is final');
+  assert.deepEqual([(await getReport(db, report.reportId))?.status, (await getReport(db, report.reportId))?.handledBy], ['removed', 'staff-2']);
+
+  const second = await addReport(db, { reporterId: a.id, reportedId: b.id, podId: pod.podId, noteId: null, details: '' });
+  assert.equal(await settleReport(db, second.reportId, 'dismissed', 'staff-1', now), true);
+  assert.equal(await settleReport(db, second.reportId, 'warned', 'staff-1', now), false, 'a dismissal is final');
+  assert.deepEqual(await reportHistory(db, b.id), { reports: 2, warnings: 0 });
+  assert.deepEqual(await reportHistory(db, a.id), { reports: 0, warnings: 0 });
+});
+
+test("the notes offered when reporting are the named person's, newest first, as heard in the reporter's room", async () => {
+  const guild = newGuild();
+  const a = await signUp(guild, 'a', 'Amber Fox');
+  const b = await signUp(guild, 'b', 'Blue Heron');
+  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a, b), ['Warm Lantern']));
+  const [seatA, seatB] = [await openSeat(db, a.id), await openSeat(db, b.id)];
+  assert.ok(pod && seatA && seatB);
+  const roomA = `room-${guild}-a`;
+  const roomB = `room-${guild}-b`;
+  const note = (from: Member, seatId: number, minute: number, key: string) =>
+    recordNote(
+      db,
+      { podId: pod.podId, seatId, memberId: from.id, seconds: 10 + minute, failed: 0, sentAt: new Date(Date.UTC(2026, 11, 3, 10, minute)) },
+      [
+        { channelId: from.id === a.id ? roomA : roomB, messageId: `${guild}-${key}-original` },
+        { channelId: from.id === a.id ? roomB : roomA, messageId: `${guild}-${key}-copy` },
+      ],
+    );
+  await note(b, seatB.seatId, 1, 'b1');
+  await note(b, seatB.seatId, 2, 'b2');
+  await note(b, seatB.seatId, 3, 'b3');
+  await note(a, seatA.seatId, 4, 'a1');
+
+  const heard = await recentNotesHeard(db, b.id, roomA, 2);
+  assert.deepEqual(
+    heard.map((n) => [n.messageId, n.seconds, n.sentAt.toISOString()]),
+    [
+      [`${guild}-b3-copy`, 13, '2026-12-03T10:03:00.000Z'],
+      [`${guild}-b2-copy`, 12, '2026-12-03T10:02:00.000Z'],
+    ],
+  );
+  assert.equal((await recentNotesHeard(db, a.id, roomA, 10)).length, 1, "the sender's own original counts as a copy in their room");
+  assert.equal((await recentNotesHeard(db, b.id, 'some-other-room', 10)).length, 0);
+  assert.equal((await noteCopiesBy(db, b.id)).length, 6);
+});
+
+test('combining pods closes the old ones and seats everyone in one new pod', async () => {
+  const guild = newGuild();
+  const [a, b, c] = [await signUp(guild, 'a', 'Amber Fox'), await signUp(guild, 'b', 'Blue Heron'), await signUp(guild, 'c', 'Coral Finch')];
+  const d = await signUp(guild, 'd', 'Dusty Owl');
+  const [first, second] = await db.transaction((tx) =>
+    createPods(tx, guild, [...plan(a, b), ...plan(c, d)], ['Warm Lantern', 'Quiet Harbour']),
+  );
+  assert.ok(first && second);
+  assert.deepEqual(await podsWithSpace(db, guild), [], 'a full pod has no space');
+
+  await endSeat(db, b.id, 'left');
+  await endSeat(db, d.id, 'left');
+  const short = await podsWithSpace(db, guild);
+  assert.deepEqual(
+    short.map((pod) => [pod.podId, pod.free, pod.members.map((m) => m.id)]),
+    [
+      [first.podId, 1, [a.id]],
+      [second.podId, 1, [c.id]],
+    ],
+  );
+
+  const combined = await db.transaction((tx) =>
+    combinePods(tx, guild, [first.podId, second.podId], { name: 'Amber Hearth', genderRecipe: 'women', ageRecipe: 'any', size: 2 }),
+  );
+  assert.deepEqual((await podRoster(db, combined)).map((mate) => mate.nickname), ['Amber Fox', 'Coral Finch']);
+  assert.equal(await podName(db, combined), 'Amber Hearth');
+  assert.equal((await openSeat(db, a.id))?.podId, combined);
+  assert.deepEqual(await counts(db, guild), { signedUp: 4, waiting: 2, seated: 2, pods: 1 });
+  assert.deepEqual(await podsWithSpace(db, guild), []);
+  // The names of closed pods are not handed out again.
+  assert.deepEqual((await usedPodNames(db, guild)).sort(), ['Amber Hearth', 'Quiet Harbour', 'Warm Lantern']);
+
+  // A seat that frees in the new pod can be given to someone waiting.
+  await endSeat(db, c.id, 'left');
+  await seatMember(db, combined, b.id);
+  assert.deepEqual((await podRoster(db, combined)).map((mate) => mate.nickname), ['Amber Fox', 'Blue Heron']);
+});
+
+test('erasing a member leaves counts behind and nothing that says who they were', async () => {
+  const guild = newGuild();
+  const a = await signUp(guild, 'a', 'Amber Fox');
+  const b = await signUp(guild, 'b', 'Blue Heron');
+  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a, b), ['Warm Lantern']));
+  const seat = await openSeat(db, a.id);
+  assert.ok(pod && seat);
+  await recordNote(
+    db,
+    { podId: pod.podId, seatId: seat.seatId, memberId: a.id, seconds: 20, failed: 0, sentAt: new Date() },
+    [{ channelId: 'room-a', messageId: `${guild}-original` }, { channelId: 'room-b', messageId: `${guild}-copy` }],
+  );
+  await saveAnswer(db, { memberId: a.id, survey: 'weekly', period: 1, question: 'active', value: 4, podId: pod.podId });
+  await addBlock(db, b.id, a.id);
+  const written = await addReport(db, { reporterId: a.id, reportedId: b.id, podId: pod.podId, noteId: null, details: 'My words.' });
+  const about = await addReport(db, { reporterId: b.id, reportedId: a.id, podId: pod.podId, noteId: null, details: 'About them.' });
+
+  await eraseMember(db, a.id);
+  assert.equal(await memberByUser(db, guild, 'a'), undefined);
+  assert.equal(await memberByNickname(db, guild, 'Amber Fox'), undefined);
+  const erased = await memberById(db, a.id);
+  assert.deepEqual(
+    [erased?.userId, erased?.nickname, erased?.gender, erased?.ageBand, erased?.interests, erased?.roomChannelId],
+    [`erased-${a.id}`, null, null, null, null, null],
+  );
+  assert.equal(await openSeat(db, a.id), undefined);
+  assert.deepEqual((await podRoster(db, pod.podId)).map((mate) => mate.nickname), ['Blue Heron']);
+  assert.deepEqual(await counts(db, guild), { signedUp: 1, waiting: 0, seated: 1, pods: 1 });
+  assert.equal((await db.query('select 1 from answers where member_id = $1', [a.id])).length, 0);
+  assert.deepEqual([...(await blockedWith(db, b.id))], []);
+  assert.deepEqual(await noteCopiesBy(db, a.id), []);
+  assert.equal((await db.query('select 1 from notes where member_id = $1', [a.id])).length, 1, 'the note still counts');
+  assert.equal((await getReport(db, written.reportId))?.details, '', 'what they wrote in a report goes');
+  assert.equal((await getReport(db, about.reportId))?.details, 'About them.', "someone else's report about them stays for staff");
+
+  // The nickname is free again, and the same account can start afresh.
+  const again = await signUp(guild, 'a', 'Amber Fox');
+  assert.notEqual(again.id, a.id);
 });

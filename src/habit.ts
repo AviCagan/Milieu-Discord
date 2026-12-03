@@ -1,43 +1,31 @@
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags, type ButtonInteraction, type Guild } from 'discord.js';
+import { MessageFlags, type ButtonInteraction, type Guild } from 'discord.js';
 import { postDueCheckins } from './checkins.js';
 import type { Db } from './db/client.js';
 import {
-  addBallot,
-  castBallot,
-  clearQuiet,
-  closeVote,
+  clearNudges,
   endSeat,
-  expiredVotes,
   getGuildSettings,
-  getVote,
-  markInactive,
   memberById,
   memberByUser,
-  openVote,
-  openVoteForSeat,
   seatActivity,
-  seatMemberId,
+  seatedRooms,
+  setInactive,
   setNudgesSent,
   type SeatActivity,
-  type Vote,
 } from './db/store.js';
 import { resetPodRoom } from './members.js';
+import { settlePods } from './placement.js';
 import { refreshPodCards } from './podCard.js';
-import { fillOpenSeats } from './pods.js';
+import { setInactiveRoleFor } from './roles.js';
 import { fetchRoom } from './rooms.js';
 import { notifyStaff, podLabel } from './staff.js';
+import { INACTIVE_AFTER_DAYS } from './waiting.js';
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 
 /** Hours of silence before the first and second private nudge. */
 export const NUDGE_AFTER_HOURS = [48, 72] as const;
-/** Days of silence before a member shows as inactive and their pod can vote. */
-export const INACTIVE_AFTER_DAYS = 7;
-/** How long a replace vote stays open. */
-export const VOTE_OPEN_HOURS = 48;
-/** If a vote keeps the member and they stay silent, the pod is asked again after this long. */
-const REVOTE_AFTER_DAYS = 7;
 
 // The wording changes from nudge to nudge and member to member, so it does not read as a form letter.
 const NUDGES: readonly (readonly string[])[] = [
@@ -53,145 +41,85 @@ const NUDGES: readonly (readonly string[])[] = [
   ],
 ];
 
-export const VOTE_PREFIX = 'vote:';
-
 async function sendNudge(guild: Guild, db: Db, seat: SeatActivity, level: 1 | 2): Promise<void> {
-  const room = await fetchRoom(guild, seat.deskChannelId);
+  const desk = await fetchRoom(guild, seat.deskChannelId);
   const options = NUDGES[level - 1] ?? [];
   const text = options[seat.seatId % options.length];
   // Nudges go to the member's front desk, where only they see them.
-  if (room && text) await room.send(text);
+  if (desk && text) await desk.send(text);
   await setNudgesSent(db, seat.seatId, level);
 }
 
-/** Ask the rest of the pod, each at their own front desk, whether a silent member's seat should go to someone new. */
-async function startVote(guild: Guild, db: Db, seat: SeatActivity, voters: SeatActivity[], now: Date): Promise<void> {
-  if (voters.length === 0) return;
-  const closesAt = new Date(now.getTime() + VOTE_OPEN_HOURS * HOUR_MS);
-  const voteId = await openVote(db, seat.seatId, now, closesAt);
-  const buttons = new ActionRowBuilder<ButtonBuilder>().addComponents(
-    new ButtonBuilder().setCustomId(`${VOTE_PREFIX}${voteId}:keep`).setLabel('Keep').setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId(`${VOTE_PREFIX}${voteId}:replace`).setLabel('Replace').setStyle(ButtonStyle.Primary),
-  );
-  const content =
-    `**${seat.nickname}** has not sent a voice note for a week. Should their seat go to someone new?\n` +
-    'The seat changes only if everyone in your pod votes **Replace**. Your vote is private. ' +
-    `Voting closes <t:${Math.floor(closesAt.getTime() / 1000)}:R>.`;
-  for (const voter of voters) {
-    const room = await fetchRoom(guild, voter.deskChannelId);
-    if (!room) continue;
-    const posted = await room.send({ content, components: [buttons], allowedMentions: { parse: [] } });
-    await addBallot(db, voteId, voter.memberId, { channelId: room.id, messageId: posted.id });
-  }
-}
-
-const OUTCOME_TEXT: Record<NonNullable<Vote['outcome']>, (name: string) => string> = {
-  replaced: (name) => `The vote is over. **${name}**'s seat will go to someone new.`,
-  kept: (name) => `The vote is over. **${name}** keeps their seat.`,
-  cancelled: (name) => `**${name}** is back, so the vote is cancelled.`,
-};
-
-/** Close a vote, tell the voters how it ended, and if the pod chose to replace, free the seat. */
-async function settleVote(guild: Guild, db: Db, vote: Vote, outcome: NonNullable<Vote['outcome']>): Promise<void> {
-  // Only the first caller gets to act, so a vote is never settled twice.
-  if (!(await closeVote(db, vote.voteId, outcome))) return;
-  const seat = await seatMemberId(db, vote.seatId);
-  const target = seat && (await memberById(db, seat.memberId));
-  if (!seat || !target?.nickname) return;
-
-  for (const ballot of vote.ballots) {
-    const room = await fetchRoom(guild, ballot.channelId);
-    await room?.messages
-      .edit(ballot.messageId, { content: OUTCOME_TEXT[outcome](target.nickname), components: [] })
-      .catch(() => undefined);
-  }
-  if (outcome !== 'replaced') return;
-
-  await endSeat(db, target.id, 'voted out');
-  // Their old pod room held the pod's notes, so they get a fresh one and go back on the waiting list.
+/**
+ * Someone has gone quiet for too long: free their seat, give them the inactive role and put
+ * them in a waiting room, where they stay until they say they are back.
+ */
+async function moveToWaitingRoom(guild: Guild, db: Db, seat: SeatActivity, now: Date): Promise<void> {
+  const { settings } = await getGuildSettings(db, guild.id);
+  const label = await podLabel(db, seat.podId);
+  await endSeat(db, seat.memberId, 'inactive');
+  await setInactive(db, seat.memberId, now);
   await resetPodRoom(
     guild,
     db,
-    target.id,
-    'Your pod gave your seat to someone new after a week without a voice note. You can join a new pod from the waiting list.',
+    seat.memberId,
+    `You have been moved to the waiting room after ${INACTIVE_AFTER_DAYS} days without a voice note. ` +
+      'Press **I’m back** there whenever you want to rejoin.',
   );
+  const member = await memberById(db, seat.memberId);
+  if (member) await setInactiveRoleFor(guild, db, member.userId, true);
 
-  const { settings } = await getGuildSettings(db, guild.id);
   await refreshPodCards(guild, db, seat.podId, settings.noteCapSeconds);
-  await notifyStaff(guild, db, `In ${await podLabel(db, seat.podId)}, the pod voted to replace **${target.nickname}**.`);
-  await fillOpenSeats(guild, db, settings);
+  for (const roomId of await seatedRooms(db, guild.id, seat.podId)) {
+    const room = await fetchRoom(guild, roomId);
+    await room
+      ?.send({ content: `**${seat.nickname}** has gone quiet and is no longer in your pod.`, allowedMentions: { parse: [] } })
+      .catch(() => undefined);
+  }
+  await notifyStaff(guild, db, `**${seat.nickname}** was moved from ${label} to the waiting room as inactive.`);
 }
 
 /**
- * The regular check on every seated member: nudge the quiet ones, mark week-long silence
- * as inactive and open a vote, close votes that have run out, fill any free seats, and
- * post the weekly check-in to pods that have entered a new week.
+ * The regular check on every seated member: nudge the quiet ones, move anyone silent for
+ * five days to the waiting room, then fill seats, form and combine pods, and post the weekly
+ * check-in to pods that have entered a new week.
  */
 export async function runHabitSweep(guild: Guild, db: Db, now: Date): Promise<void> {
-  const { settings } = await getGuildSettings(db, guild.id);
-  for (const vote of await expiredVotes(db, guild.id, now)) {
-    await settleVote(guild, db, vote, 'kept');
-  }
-
-  const seats = await seatActivity(db, guild.id);
-  const quietMs = (seat: SeatActivity) => now.getTime() - seat.lastActiveAt.getTime();
-  const isInactive = (seat: SeatActivity) => quietMs(seat) >= INACTIVE_AFTER_DAYS * DAY_MS;
-
-  for (const seat of seats) {
-    if (isInactive(seat)) {
-      if (!seat.inactive) {
-        await markInactive(db, seat.seatId, now);
-        await refreshPodCards(guild, db, seat.podId, settings.noteCapSeconds);
-        await notifyStaff(
-          guild,
-          db,
-          `In ${await podLabel(db, seat.podId)}, **${seat.nickname}** is inactive after a week without a note.`,
-        );
-      }
-      const askAgain =
-        seat.lastVoteClosesAt === null || now.getTime() - seat.lastVoteClosesAt.getTime() >= REVOTE_AFTER_DAYS * DAY_MS;
-      if (!seat.voteOpen && askAgain) {
-        // Only pod-mates who are themselves active get a vote.
-        const voters = seats.filter((other) => other.podId === seat.podId && other.seatId !== seat.seatId && !isInactive(other));
-        await startVote(guild, db, seat, voters, now);
-      }
-    } else if (quietMs(seat) >= NUDGE_AFTER_HOURS[1] * HOUR_MS && seat.nudgesSent < 2) {
+  for (const seat of await seatActivity(db, guild.id)) {
+    const quietMs = now.getTime() - seat.lastActiveAt.getTime();
+    if (quietMs >= INACTIVE_AFTER_DAYS * DAY_MS) {
+      await moveToWaitingRoom(guild, db, seat, now);
+    } else if (quietMs >= NUDGE_AFTER_HOURS[1] * HOUR_MS && seat.nudgesSent < 2) {
       await sendNudge(guild, db, seat, 2);
-    } else if (quietMs(seat) >= NUDGE_AFTER_HOURS[0] * HOUR_MS && seat.nudgesSent < 1) {
+    } else if (quietMs >= NUDGE_AFTER_HOURS[0] * HOUR_MS && seat.nudgesSent < 1) {
       await sendNudge(guild, db, seat, 1);
     }
   }
-
-  await fillOpenSeats(guild, db, settings);
+  await settlePods(guild, db);
   await postDueCheckins(guild, db, now);
 }
 
-/** A member sent a note: drop their nudges and inactive mark, and cancel any vote about them. */
-export async function memberSpoke(guild: Guild, db: Db, seatId: number): Promise<void> {
-  if (!(await clearQuiet(db, seatId))) return;
-  const vote = await openVoteForSeat(db, seatId);
-  if (vote) await settleVote(guild, db, vote, 'cancelled');
+/** A member sent a note, so the nudges start again from nothing. */
+export async function memberSpoke(db: Db, seatId: number): Promise<void> {
+  await clearNudges(db, seatId);
 }
 
-export async function handleVoteButton(interaction: ButtonInteraction<'cached'>, db: Db): Promise<void> {
-  const [id, choice] = interaction.customId.slice(VOTE_PREFIX.length).split(':');
-  const voteId = Number(id);
+/** "I'm back" in a waiting room: lift the inactive mark and place the member where there is room. */
+export async function handleBack(interaction: ButtonInteraction<'cached'>, db: Db): Promise<void> {
   const member = await memberByUser(db, interaction.guildId, interaction.user.id);
-  if (!member || !Number.isInteger(voteId) || (choice !== 'keep' && choice !== 'replace')) {
-    await interaction.reply({ content: 'That vote is not yours to cast.', flags: MessageFlags.Ephemeral });
+  if (!member || member.roomChannelId !== interaction.channelId) {
+    await interaction.reply({ content: 'Only the member this room belongs to can do that.', flags: MessageFlags.Ephemeral });
     return;
   }
-  if (!(await castBallot(db, voteId, member.id, choice))) {
-    await interaction.reply({ content: 'This vote is over, or it is not yours to cast.', flags: MessageFlags.Ephemeral });
+  if (!member.inactive) {
+    await interaction.reply({ content: 'You are already on the waiting list.', flags: MessageFlags.Ephemeral });
     return;
   }
-  await interaction.reply({
-    content: `Your vote is recorded: **${choice === 'keep' ? 'Keep' : 'Replace'}**. You can change it until the vote closes.`,
-    flags: MessageFlags.Ephemeral,
-  });
-
-  const vote = await getVote(db, voteId);
-  if (vote && vote.ballots.length > 0 && vote.ballots.every((ballot) => ballot.choice === 'replace')) {
-    await settleVote(interaction.guild, db, vote, 'replaced');
-  }
+  // Placing someone can take longer than Discord waits for an answer, so acknowledge first.
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  await setInactive(db, member.id, null);
+  await setInactiveRoleFor(interaction.guild, db, member.userId, false);
+  await settlePods(interaction.guild, db);
+  await interaction.editReply('Welcome back. You will join a pod as soon as one has room.');
+  await notifyStaff(interaction.guild, db, `**${member.nickname}** is back and waiting for a pod.`);
 }

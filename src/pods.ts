@@ -1,8 +1,12 @@
 import type { Guild } from 'discord.js';
 import type { Db } from './db/client.js';
 import {
-  counts,
+  anyBlockAmong,
+  blockedWith,
+  closePod,
+  combinePods,
   createPods,
+  hasLaunched,
   podName,
   podRoster,
   podsWithSpace,
@@ -11,14 +15,15 @@ import {
   waitingMembers,
   type CreatedPod,
   type Member,
+  type PodWithSpace,
 } from './db/store.js';
-import { matchPods, pickReplacement, type Candidate } from './matching.js';
+import { combinedRecipe, matchPods, pickReplacement, type Candidate, type GenderRecipe } from './matching.js';
 import { refreshPodCards } from './podCard.js';
 import { comfyNames, podTitle } from './podNames.js';
 import { seeded } from './random.js';
 import { fetchRoom } from './rooms.js';
 import type { Settings } from './settings.js';
-import { RECIPE_LABELS } from './staff.js';
+import { RECIPE_LABELS, notifyStaff } from './staff.js';
 import { refreshWaitingRooms } from './waiting.js';
 
 export interface OpenPodsResult {
@@ -39,12 +44,11 @@ const introduction = (name: string) =>
 
 /**
  * Match the people who are waiting into pods and open them. The first pods need the
- * launch number of sign-ups; after that, one pod's worth of people waiting is enough.
+ * launch number of sign-ups; once the pilot has launched, one pod's worth of people is enough.
  */
 export async function openPods(guild: Guild, db: Db, settings: Settings, seed: number): Promise<OpenPodsResult> {
   const waiting = await waitingMembers(db, guild.id);
-  const { pods: openPodCount } = await counts(db, guild.id);
-  const needed = openPodCount === 0 ? settings.podsOpenAt : settings.podSize;
+  const needed = (await hasLaunched(db, guild.id)) ? settings.podSize : settings.podsOpenAt;
   if (waiting.length < needed) return { opened: [], waiting: waiting.length, needed };
 
   const candidates = waiting.flatMap((member) => toCandidate(member) ?? []);
@@ -77,19 +81,23 @@ const joining = (name: string) =>
   `**Welcome to ${podTitle(name)}.** You are joining a pod that is already talking. Say hello with a voice note: who are you, and what made you want to join?`;
 
 /**
- * Give freed seats to people on the waiting list. Each seat goes to the best fit who suits the
- * pod's kind and has not sat in that pod before. Returns how many seats were filled.
+ * Give freed seats to people in the waiting room. Each seat goes to the best fit who suits the
+ * pod's kind and has no block with anyone in it. Returns how many seats were filled.
  */
 export async function fillOpenSeats(guild: Guild, db: Db, settings: Settings): Promise<number> {
   let filled = 0;
   for (const pod of await podsWithSpace(db, guild.id)) {
     for (let seat = 0; seat < pod.free; seat += 1) {
       const waiting = (await waitingMembers(db, guild.id)).flatMap((member) => toCandidate(member) ?? []);
-      const newcomer = pickReplacement(pod, waiting, new Set(pod.everSeated));
+      // Nobody is seated beside someone they have blocked, or who has blocked them.
+      const blocked = new Set<number>();
+      for (const member of pod.members) {
+        for (const other of await blockedWith(db, member.id)) blocked.add(other);
+      }
+      const newcomer = pickReplacement(pod, waiting, blocked);
       if (!newcomer) break;
       await seatMember(db, pod.podId, newcomer.id);
       pod.members.push(newcomer);
-      pod.everSeated.push(newcomer.id);
       filled += 1;
 
       await refreshPodCards(guild, db, pod.podId, settings.noteCapSeconds);
@@ -103,7 +111,91 @@ export async function fillOpenSeats(guild: Guild, db: Db, settings: Settings): P
       }
     }
   }
-  // The waiting list is shorter, so its count changes.
-  if (filled > 0) await refreshWaitingRooms(guild, db);
   return filled;
+}
+
+/** Pods that have shrunk and together make exactly one full pod that the rules allow. */
+async function findCombination(
+  db: Db,
+  short: PodWithSpace[],
+  podSize: number,
+): Promise<{ pods: PodWithSpace[]; genderRecipe: GenderRecipe } | null> {
+  // Pairs are tried before threes, so as few pods as possible are disturbed.
+  const groups: PodWithSpace[][] = [];
+  for (let a = 0; a < short.length; a += 1) {
+    for (let b = a + 1; b < short.length; b += 1) {
+      groups.push([short[a] as PodWithSpace, short[b] as PodWithSpace]);
+    }
+  }
+  for (let a = 0; a < short.length; a += 1) {
+    for (let b = a + 1; b < short.length; b += 1) {
+      for (let c = b + 1; c < short.length; c += 1) {
+        groups.push([short[a] as PodWithSpace, short[b] as PodWithSpace, short[c] as PodWithSpace]);
+      }
+    }
+  }
+  for (const pods of groups) {
+    const members = pods.flatMap((pod) => pod.members);
+    if (members.length !== podSize) continue;
+    const genderRecipe = combinedRecipe(members);
+    // A pair who have blocked each other are never put in a pod together.
+    if (!genderRecipe || (await anyBlockAmong(db, members.map((member) => member.id)))) continue;
+    return { pods, genderRecipe };
+  }
+  return null;
+}
+
+/**
+ * Combine pods that have lost members and now add up to exactly one full pod. The result is
+ * a new pod with a new name; everyone keeps their room and their history. Pods with nobody
+ * left are closed. Returns how many new pods were made.
+ */
+export async function combineShortPods(guild: Guild, db: Db, settings: Settings, seed: number): Promise<number> {
+  let made = 0;
+  for (;;) {
+    const withSpace = await podsWithSpace(db, guild.id);
+    for (const empty of withSpace.filter((pod) => pod.members.length === 0)) await closePod(db, guild.id, empty.podId);
+    const found = await findCombination(
+      db,
+      withSpace.filter((pod) => pod.members.length > 0),
+      settings.podSize,
+    );
+    if (!found) return made;
+
+    const oldRosters = (await Promise.all(found.pods.map((pod) => podRoster(db, pod.podId)))).flat();
+    const [name] = comfyNames(1, await usedPodNames(db, guild.id), seeded(seed + made));
+    if (!name) return made;
+    const ageRecipe = found.pods.every((pod) => pod.ageRecipe === 'narrow') ? 'narrow' : 'any';
+    const podId = await db.transaction((tx) =>
+      combinePods(
+        tx,
+        guild.id,
+        found.pods.map((pod) => pod.podId),
+        { name, genderRecipe: found.genderRecipe, ageRecipe, size: settings.podSize },
+      ),
+    );
+    made += 1;
+
+    // The old pods' cards go, and each room gets the new pod's name and card.
+    for (const mate of oldRosters) {
+      if (!mate.cardMessageId) continue;
+      const room = await fetchRoom(guild, mate.roomChannelId);
+      await room?.messages.delete(mate.cardMessageId).catch(() => undefined);
+    }
+    await refreshPodCards(guild, db, podId, settings.noteCapSeconds);
+    for (const mate of await podRoster(db, podId)) {
+      const room = await fetchRoom(guild, mate.roomChannelId);
+      await room
+        ?.send({
+          content: `**Your pod has joined with another to make ${podTitle(name)}.** Say hello to your new pod-mates with a voice note.`,
+          allowedMentions: { parse: [] },
+        })
+        .catch(() => undefined);
+    }
+    await notifyStaff(
+      guild,
+      db,
+      `Pods ${found.pods.map((pod) => pod.podId).join(' and ')} were combined into pod ${podId} (${name}).`,
+    );
+  }
 }

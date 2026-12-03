@@ -28,11 +28,14 @@ import {
 } from './db/store.js';
 import { canTakePart, ensureRooms } from './members.js';
 import { AVATARS, cleanNickname } from './nicknames.js';
-import { fillOpenSeats } from './pods.js';
+import { settlePods } from './placement.js';
 import { fetchRoom } from './rooms.js';
 import { AGE_BANDS, GENDERS, type Gender, type Settings } from './settings.js';
 import { notifyStaff } from './staff.js';
 import { refreshWaitingRooms } from './waiting.js';
+
+// The number of sign-ups at which staff are reminded they can start varying pod size.
+const VARY_SIZE_AT = 100;
 
 export const INTAKE_START = 'intake:start';
 export const INTAKE_FORM = 'intake:form';
@@ -129,6 +132,10 @@ export async function handleIntakeStart(interaction: ButtonInteraction<'cached'>
     return;
   }
   const member = await memberByUser(db, interaction.guildId, interaction.user.id);
+  if (member?.removed) {
+    await interaction.reply({ content: 'Staff removed you from the pilot, so you cannot sign up again.', flags: MessageFlags.Ephemeral });
+    return;
+  }
   if (member?.signedUp) {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     // Their rooms are put back first, in case one has gone missing.
@@ -172,6 +179,10 @@ export async function handleIntakeForm(interaction: ModalSubmitInteraction<'cach
   }
 
   const record = await ensureMember(db, guild.id, interaction.user.id);
+  if (record.removed) {
+    await interaction.editReply('Staff removed you from the pilot, so you cannot sign up again.');
+    return;
+  }
   if (record.signedUp) {
     await interaction.editReply(`You are already signed up as **${record.nickname}**.`);
     return;
@@ -228,14 +239,15 @@ export async function handleIntakeForm(interaction: ModalSubmitInteraction<'cach
       `**${settings.podsOpenAt} people have signed up.** Run \`/pilot open-pods\` when you are ready to match them.`,
     );
   }
-  // Once pods are running, a free seat is offered straight away.
-  if (totals.pods > 0) await fillOpenSeats(guild, db, settings);
-  // Every waiting room, this member's included, now shows the new count.
-  await refreshWaitingRooms(guild, db);
-  const { waiting, pods } = await counts(db, guild.id);
-  if (pods > 0 && waiting === settings.podSize) {
-    await notifyStaff(guild, db, `**${waiting} people are waiting**, enough for a new pod. Run \`/pilot open-pods\` to open it.`);
+  if (totals.signedUp === VARY_SIZE_AT) {
+    await notifyStaff(
+      guild,
+      db,
+      `**${VARY_SIZE_AT} people have signed up.** Pods opened from now on can be a different size: change it with \`/pilot set pod_size\`.`,
+    );
   }
+  // A free seat is taken straight away, a full waiting room becomes a pod, and every count updates.
+  await settlePods(guild, db);
 }
 
 const NOT_YOUR_DESK = { content: 'Only the member this front desk belongs to can do that.', flags: MessageFlags.Ephemeral } as const;
