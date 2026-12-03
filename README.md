@@ -25,7 +25,7 @@ Each member uses two channels, and Discord allows 500 a server, so one server ho
 
 ## What is built
 
-- **Sign-up.** The form asks for gender (male, female or other), age range, interests, a nickname and an 18+ box. The member's two rooms are then created, and a colour for their avatar and one baseline question wait at their front desk.
+- **Sign-up.** The form asks for gender (male, female or other), age range, interests, a nickname and an 18+ box. A nickname is refused if it contains an offensive word, or if it is the person's Discord username or display name, a piece of one, or a word from one. The member's two rooms are then created, and a colour for their avatar and one baseline question wait at their front desk.
 - **Waiting room.** Until the first pods open, a member's room shows how many people have signed up out of the number needed. After that it shows how many are waiting for the next pod. It updates as people come and go.
 - **First pods.** When the launch number of people have signed up, everyone waiting is placed into pods and the pods open, without staff doing anything. Half the pods are single-gender and half mixed, chosen at random. Mixed pods are balanced. Half of each kind aim for a narrow age range.
 - **After the first pods.** Someone waiting takes a seat that frees up in a pod they fit, and when a full pod's worth of people are waiting they become a new pod.
@@ -93,6 +93,7 @@ Only administrators can use these.
 | `/pilot close-pod` | Closes a pod. Its members go back to waiting rooms and are placed again automatically, but never as the same group: a new pod needs at least one person from outside the closed one |
 | `/pilot who` | Looks up a nickname: the account behind it, where they are, and reports about them |
 | `/pilot remove` | Removes a member from their pod without a report. Set `from_server` to remove them from the server too |
+| `/pilot rename` | Gives a member a different nickname, for one that got past the sign-up checks. Notes already sent keep the old name |
 | `/pilot restore` | Undoes a removal, so the member can be placed in a pod again |
 | `/pilot unblock` | Lifts a block between two members |
 | `/pilot reset` | Starts the pilot again. See below |
@@ -154,7 +155,7 @@ The tests use an in-process Postgres, so nothing needs installing. To run them a
 | `src/relay.ts` | Relaying voice notes and mirroring reactions |
 | `src/podCard.ts` | The pinned pod card |
 | `src/podNames.ts` | Generating each pod's name |
-| `src/nicknames.ts` | Checking a member's nickname, and avatar colours |
+| `src/nicknames.ts` | Checking a member's nickname, including the list of refused words, and avatar colours |
 | `src/waiting.ts` | The waiting room's live count and the "I'm back" button |
 | `src/prompts.ts` | Sending prompts |
 | `src/habit.ts` | Nudges, and moving a member who stays quiet to a waiting room |

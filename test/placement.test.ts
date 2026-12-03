@@ -2,13 +2,25 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import type { ButtonInteraction } from 'discord.js';
 import type { Db } from '../src/db/client.js';
-import { addBlock, closePod, counts, markLeft, memberByUser, openSeat, podRoster, setInactive, waitingMembers } from '../src/db/store.js';
+import {
+  addBlock,
+  closePod,
+  counts,
+  markLeft,
+  memberById,
+  memberByNickname,
+  memberByUser,
+  openSeat,
+  podRoster,
+  setInactive,
+  waitingMembers,
+} from '../src/db/store.js';
 import { INTAKE_START, handleIntakeStart } from '../src/intake.js';
-import { handleJoin, removeFromPilot, resetPodRoom, restoreToPilot, syncRooms } from '../src/members.js';
+import { handleJoin, removeFromPilot, renameMember, resetPodRoom, restoreToPilot, syncRooms } from '../src/members.js';
 import { settlePods } from '../src/placement.js';
 import { testDb } from './helpers/db.js';
 import { FakeServer } from './helpers/discord.js';
-import { deskOf, lastPost, podRoomOf, setUp, signUp, type Stage } from './helpers/scenario.js';
+import { deskOf, lastPost, podCard, podRoomOf, setUp, signUp, type Stage } from './helpers/scenario.js';
 
 /** A fourth story, in pods of three: who is and is not placed after a pod closes, a block, a return and a restart. */
 
@@ -103,4 +115,23 @@ test('an inactive member who rejoins gets the role again, and restoring a remove
   const restored = await memberByUser(db, server.id, waiting.userId);
   assert.deepEqual([restored?.removed, restored?.inactive], [false, false]);
   assert.equal((await waitingMembers(db, server.id)).some((member) => member.id === waiting.id), true);
+});
+
+test('staff can give a member a different nickname, and their pod sees it', async () => {
+  const [seated, other] = await podRoster(db, (await podOf('a')) ?? (await podOf('b')) ?? (await podOf('c')) ?? 0);
+  assert.ok(seated && other);
+  const member = await memberById(db, seated.memberId);
+  assert.ok(member);
+
+  assert.deepEqual(await renameMember(guild, db, member, 'Sexy Beast'), { problem: 'That nickname is not allowed here. Please pick another.' });
+  assert.match(('problem' in (await renameMember(guild, db, member, other.nickname)) && 'taken') || '', /taken/);
+  assert.equal((await memberById(db, member.id))?.nickname, seated.nickname, 'a refused name changes nothing');
+
+  assert.deepEqual(await renameMember(guild, db, member, ' Gentle  Brook '), { nickname: 'Gentle Brook' });
+  assert.equal((await memberByNickname(db, server.id, 'gentle brook'))?.id, member.id);
+  assert.equal(await memberByNickname(db, server.id, seated.nickname), undefined, 'the old name is free again');
+  const card = podCard(server.room(other.roomChannelId))?.content ?? '';
+  assert.match(card, /\*\*Gentle Brook\*\*/);
+  assert.doesNotMatch(card, new RegExp(seated.nickname));
+  assert.match(lastPost(server.room(member.deskChannelId)), /Staff have changed your nickname to \*\*Gentle Brook\*\*/);
 });

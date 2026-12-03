@@ -239,6 +239,20 @@ export async function completeIntake(db: Db, member: Member, answers: IntakeAnsw
   return rows.length === 1;
 }
 
+/** Give a member a different nickname. Returns false if another member already has it. */
+export async function setNickname(db: Db, member: Member, nickname: string): Promise<boolean> {
+  const rows = await db.query(
+    `update members set nickname = $3
+     where id = $1 and not exists (
+       select 1 from members other
+       where other.guild_id = $2 and lower(other.nickname) = lower($3) and other.id <> $1
+     )
+     returning id`,
+    [member.id, member.guildId, nickname],
+  );
+  return rows.length === 1;
+}
+
 export async function setAvatar(db: Db, memberId: number, avatar: number): Promise<void> {
   await db.query('update members set avatar = $2 where id = $1', [memberId, avatar]);
 }

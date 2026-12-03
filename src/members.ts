@@ -14,12 +14,14 @@ import {
   podRoster,
   setDesk,
   setInactive,
+  setNickname,
   setRemoved,
   setRoom,
   signedUpMembers,
   type Member,
 } from './db/store.js';
 import { deskMenu } from './desk.js';
+import { cleanNickname } from './nicknames.js';
 import { refreshPodCards } from './podCard.js';
 import { podChannelName } from './podNames.js';
 import { settlePods } from './placement.js';
@@ -269,4 +271,42 @@ export async function restoreToPilot(guild: Guild, db: Db, member: Member): Prom
   );
   await settlePods(guild, db);
   return true;
+}
+
+/**
+ * Staff give a member a different nickname, for one that got past the sign-up checks. The new
+ * name goes through the same checks. Voice notes already passed on keep the old name, because
+ * Discord does not let a sent note be renamed.
+ */
+export async function renameMember(
+  guild: Guild,
+  db: Db,
+  member: Member,
+  raw: string,
+): Promise<{ nickname: string } | { problem: string }> {
+  const account = await guild.members.fetch(member.userId).catch(() => null);
+  const ownNames = [account?.user.username, account?.user.globalName, account?.nickname, account?.displayName].filter(
+    (own): own is string => typeof own === 'string' && own.length > 0,
+  );
+  const name = cleanNickname(raw, ownNames);
+  if ('problem' in name) return name;
+  if (!(await setNickname(db, member, name.nickname))) {
+    return { problem: `Someone already has the nickname **${name.nickname}**.` };
+  }
+
+  const seat = await openSeat(db, member.id);
+  if (seat) {
+    const { settings } = await getGuildSettings(db, guild.id);
+    await refreshPodCards(guild, db, seat.podId, settings.noteCapSeconds);
+  } else {
+    await refreshWaitingRooms(guild, db);
+  }
+  const desk = await fetchRoom(guild, member.deskChannelId);
+  await desk
+    ?.send({
+      content: `Staff have changed your nickname to **${name.nickname}**. This is the name your pod sees from now on.`,
+      allowedMentions: { parse: [] },
+    })
+    .catch(() => undefined);
+  return name;
 }

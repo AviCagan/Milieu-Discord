@@ -64,6 +64,16 @@ test('the sign-up form refuses an unticked 18+ box, a taken nickname and staff a
   assert.match(await signUp(stage, 'u2', { nickname: 'amber fox', gender: 'woman' }), /already has the nickname/);
 });
 
+test('the sign-up form refuses an offensive nickname, and one that gives away the Discord account', async () => {
+  const rooms = server.named('waiting-room').length;
+  assert.match(await signUp(stage, 'u2', { nickname: 'Sh1t Head', gender: 'woman' }), /not allowed here.*Get started/s);
+  const own = { gender: 'woman', discordName: 'blue_heron_22' } as const;
+  assert.match(await signUp(stage, 'u2', { ...own, nickname: 'BlueHeron' }), /not your Discord name.*Get started/s);
+  assert.match(await signUp(stage, 'u2', { ...own, nickname: 'Heron' }), /not your Discord name/);
+  assert.equal((await memberByUser(db, server.id, 'u2'))?.signedUp ?? false, false);
+  assert.equal(server.named('waiting-room').length, rooms, 'no rooms are made for a refused sign-up');
+});
+
 test('signing up gives a waiting room above a front desk, with the last questions waiting at the desk', async () => {
   const room = await podRoomOf(stage, 'u1');
   const desk = await deskOf(stage, 'u1');

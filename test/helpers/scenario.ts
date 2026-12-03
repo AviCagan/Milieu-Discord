@@ -42,6 +42,8 @@ export interface Form {
   nickname: string;
   gender: 'man' | 'woman' | 'other';
   adult?: boolean;
+  /** The person's Discord username, which their nickname must not give away. */
+  discordName?: string;
 }
 
 /** Fill in and submit the sign-up form as this person. Returns what they were told. */
@@ -52,7 +54,7 @@ export async function signUp(stage: Stage, userId: string, form: Form): Promise<
   await handleIntakeForm(
     {
       channelId: intake.id,
-      user: { id: userId },
+      user: { id: userId, ...(form.discordName ? { username: form.discordName } : {}) },
       member: server.member(userId),
       guildId: server.id,
       guild: server.guild,

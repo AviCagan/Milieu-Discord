@@ -28,6 +28,7 @@ import {
   kickFromServer,
   kickProblem,
   removeFromPilot,
+  renameMember,
   resetPodRoom,
   restoreToPilot,
   syncRooms,
@@ -122,6 +123,13 @@ export const pilotCommand = (() => {
   command.addSubcommand((sub) =>
     nickname(sub.setName('remove').setDescription('Remove a member from their pod, or from the server too')).addBooleanOption(
       (option) => option.setName('from_server').setDescription('Also remove them from the Discord server (default: no)'),
+    ),
+  );
+  command.addSubcommand((sub) =>
+    nickname(
+      nickname(sub.setName('rename').setDescription('Give a member a different nickname, if theirs is not appropriate')),
+      'new_nickname',
+      'The nickname they should have',
     ),
   );
   command.addSubcommand((sub) =>
@@ -422,6 +430,23 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
             ? `**${member.nickname}** has been removed from the server. Their seat goes to someone in the waiting room.`
             : `**${member.nickname}** has been removed from their pod and will not be placed in another. Their seat goes to someone in the waiting room.`,
       );
+      return;
+    }
+
+    case 'rename': {
+      const member = await memberByNickname(db, guild.id, interaction.options.getString('nickname', true));
+      if (!member?.signedUp) {
+        await interaction.editReply('Nobody in the pilot has that nickname.');
+        return;
+      }
+      const renamed = await renameMember(guild, db, member, interaction.options.getString('new_nickname', true));
+      await interaction.editReply({
+        content:
+          'problem' in renamed
+            ? `Nothing was changed. ${renamed.problem}`
+            : `**${member.nickname}** is now **${renamed.nickname}**, and they have been told. Voice notes already sent keep the old name.`,
+        allowedMentions: { parse: [] },
+      });
       return;
     }
 

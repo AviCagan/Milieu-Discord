@@ -174,7 +174,14 @@ export async function handleIntakeForm(interaction: ModalSubmitInteraction<'cach
     await retry('Something on the form did not come through.');
     return;
   }
-  const name = cleanNickname(fields.getTextInputValue('nickname'));
+  // Checked against every name Discord shows for this person, so the nickname cannot lead back to their account.
+  const ownNames = [
+    interaction.user.username,
+    interaction.user.globalName,
+    interaction.member.nickname,
+    interaction.member.displayName,
+  ].filter((own): own is string => typeof own === 'string' && own.length > 0);
+  const name = cleanNickname(fields.getTextInputValue('nickname'), ownNames);
   if ('problem' in name) {
     await retry(name.problem);
     return;

@@ -251,3 +251,35 @@ test('/help lists every staff command with what it does, and fits in one message
   assert.match(help, /`\/help` · /);
   assert.ok(help.length <= 2000, 'one Discord message');
 });
+
+test('a nickname with an offensive word is refused, however it is spelled', () => {
+  for (const bad of ['Fuck You', 'fuuuck', 'Sh1t Head', 'B1tch', 'big ass', 'A ss', 'Pen Is', 'Hitler Fan', 'nazi', 'Sexy Beast', 'Horny', 'Rapist', 'Tits', 'P0rn Star', 'Slut']) {
+    assert.deepEqual(cleanNickname(bad), { problem: 'That nickname is not allowed here. Please pick another.' }, bad);
+  }
+});
+
+test('ordinary words that happen to contain a refused one are still allowed', () => {
+  const fine = [
+    'Peacock', 'Raccoon', 'Grape Soda', 'Essex Girl', 'Therapist', 'Bass Player', 'Cassie', 'Night Owl', 'Sea Shell',
+    'Nigeria', 'Swanky Fox', 'Glass Moon', 'Analog Kid', 'Assam Tea', 'Ashkenazi', 'Montenegro', 'Thorny Rose', 'Torpedo',
+    'Spice Rack', 'Dickens', 'Hancock', 'Document', 'Quiet Sphere', 'Hello There', 'Coral 88',
+  ];
+  for (const name of fine) assert.deepEqual(cleanNickname(name), { nickname: name }, name);
+  // Discord itself refuses these two only as a whole name.
+  assert.ok('problem' in cleanNickname('Here'));
+  assert.ok('problem' in cleanNickname('everyone'));
+});
+
+test("a nickname must not be the person's Discord name, a piece of it, or a word from it", () => {
+  const own = ['shadowfox15', 'Sam Rivers'];
+  const refused = 'Please pick a nickname that is not your Discord name, so your pod cannot find your profile.';
+  for (const name of ['shadowfox15', 'ShadowFox', 'Shadow Fox', 'Shadow', 'Sam Rivers', 'samrivers', 'Sam', 'Rivers', 'Mr Sam-Rivers', 'Quiet Sam']) {
+    assert.deepEqual(cleanNickname(name, own), { problem: refused }, name);
+  }
+  for (const name of ['Quiet Maple', 'Shade', 'Fox', 'River Stone', 'Samba']) {
+    assert.deepEqual(cleanNickname(name, own), { nickname: name }, name);
+  }
+  // A very short Discord name does not rule out every word that happens to contain it.
+  assert.deepEqual(cleanNickname('Coral Finch', ['al', '42']), { nickname: 'Coral Finch' });
+  assert.deepEqual(cleanNickname('Quiet Maple'), { nickname: 'Quiet Maple' });
+});
