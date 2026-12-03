@@ -7,7 +7,7 @@ import {
   handleSurveyForm,
   handleSurveyStart,
 } from './checkins.js';
-import { handlePilot, pilotCommand } from './commands.js';
+import { handleHelp, handlePilot, helpCommand, pilotCommand } from './commands.js';
 import { loadConfig } from './config.js';
 import { DESK_REPORT } from './desk.js';
 import { connect } from './db/client.js';
@@ -69,13 +69,15 @@ function guarded(what: string, task: () => Promise<void>): void {
 }
 
 async function registerCommands(guild: Guild): Promise<void> {
-  await guild.commands.set([pilotCommand]);
+  await guild.commands.set([pilotCommand, helpCommand]);
 }
 
 async function routeInteraction(interaction: Interaction): Promise<void> {
   if (!interaction.inCachedGuild()) return;
   if (interaction.isChatInputCommand() && interaction.commandName === pilotCommand.name) {
     await handlePilot(interaction, db);
+  } else if (interaction.isChatInputCommand() && interaction.commandName === helpCommand.name) {
+    await handleHelp(interaction);
   } else if (interaction.isButton() && interaction.customId === INTAKE_START) {
     await handleIntakeStart(interaction, db);
   } else if (interaction.isButton() && interaction.customId === BACK_BUTTON) {

@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pilotCommand, renderHelp } from '../src/commands.js';
 import { loadConfig } from '../src/config.js';
 import { connectionOptions } from '../src/db/client.js';
 import type { PodMate } from '../src/db/store.js';
@@ -233,4 +234,20 @@ test('a time gone by is put in plain words for the list of notes to report', () 
   assert.equal(ago(back(60), now), '1 hour ago');
   assert.equal(ago(back(26 * 60), now), '1 day ago');
   assert.equal(ago(back(3 * 24 * 60), now), '3 days ago');
+});
+
+test('/help lists every staff command with what it does, and fits in one message', () => {
+  const help = renderHelp();
+  const commands = pilotCommand.toJSON().options ?? [];
+  assert.ok(commands.length >= 15);
+  for (const command of commands) {
+    assert.ok(help.includes(`\`/pilot ${command.name}`), `${command.name} is listed`);
+    assert.ok(help.includes(command.description), `${command.name} is explained`);
+    assert.ok(command.description.length <= 100, `${command.name}: Discord allows 100 characters`);
+  }
+  // Options that must be given are shown plainly, and ones that can be left out in brackets.
+  assert.match(help, /`\/pilot remove nickname \[from_server\]` · /);
+  assert.match(help, /`\/pilot reset server_name` · /);
+  assert.match(help, /`\/help` · /);
+  assert.ok(help.length <= 2000, 'one Discord message');
 });

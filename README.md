@@ -83,6 +83,7 @@ Only administrators can use these.
 
 | Command | What it does |
 | --- | --- |
+| `/help` | Lists every staff command and what it does |
 | `/pilot setup` | Sets the staff channel and creates the two shared channels, the reports channel and the inactive role |
 | `/pilot status` | Shows sign-ups, pods and the current settings |
 | `/pilot open-pods` | Tries now to place the people waiting. Pods open by themselves, so this is rarely needed |

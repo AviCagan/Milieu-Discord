@@ -1,4 +1,5 @@
 import {
+  ApplicationCommandOptionType,
   ChannelType,
   InteractionContextType,
   MessageFlags,
@@ -77,7 +78,7 @@ export const pilotCommand = (() => {
     sub.setName('open-pods').setDescription('Try now to match the people waiting into pods. This normally happens by itself'),
   );
   command.addSubcommand((sub) => {
-    sub.setName('set').setDescription('Change a setting');
+    sub.setName('set').setDescription('Change pod size, the launch number, the voice note limit or the digest hour');
     for (const { option, description } of NUMBER_OPTIONS) {
       sub.addIntegerOption((builder) => builder.setName(option).setDescription(description));
     }
@@ -107,7 +108,7 @@ export const pilotCommand = (() => {
       ),
   );
   command.addSubcommand((sub) =>
-    sub.setName('exit-survey').setDescription('Post the end-of-pilot survey in every seated member\'s room'),
+    sub.setName('exit-survey').setDescription('Post the end-of-pilot survey at the front desk of everyone in a pod'),
   );
   command.addSubcommand((sub) =>
     sub
@@ -117,7 +118,7 @@ export const pilotCommand = (() => {
   );
   const nickname = (sub: SlashCommandSubcommandBuilder, name = 'nickname', description = 'Their nickname in the pilot') =>
     sub.addStringOption((option) => option.setName(name).setDescription(description).setRequired(true));
-  command.addSubcommand((sub) => nickname(sub.setName('who').setDescription('Look up a member by nickname')));
+  command.addSubcommand((sub) => nickname(sub.setName('who').setDescription('Look up a nickname: the account behind it, where they are and reports about them')));
   command.addSubcommand((sub) =>
     nickname(sub.setName('remove').setDescription('Remove a member from their pod, or from the server too')).addBooleanOption(
       (option) => option.setName('from_server').setDescription('Also remove them from the Discord server (default: no)'),
@@ -150,6 +151,37 @@ export const pilotCommand = (() => {
   return command;
 })();
 
+/** `/help`: every staff command and what it does. */
+export const helpCommand = new SlashCommandBuilder()
+  .setName('help')
+  .setDescription('List the staff commands and what each one does')
+  .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+  .setContexts(InteractionContextType.Guild);
+
+/** The list `/help` shows. It is built from the commands themselves, so it cannot fall out of date. */
+export function renderHelp(): string {
+  const lines = ['**Staff commands.** Only administrators can use these. An option in [brackets] can be left out.'];
+  for (const sub of pilotCommand.toJSON().options ?? []) {
+    if (sub.type !== ApplicationCommandOptionType.Subcommand) continue;
+    const options = (sub.options ?? []).map((option) => (option.required ? option.name : `[${option.name}]`));
+    lines.push(`\`/pilot ${[sub.name, ...options].join(' ')}\` · ${sub.description}`);
+  }
+  lines.push(`\`/${helpCommand.name}\` · ${helpCommand.description}`);
+  return lines.join('\n');
+}
+
+const ADMINS_ONLY = { content: 'Only administrators can use the staff commands.', flags: MessageFlags.Ephemeral } as const;
+
+export async function handleHelp(interaction: ChatInputCommandInteraction<'cached'>): Promise<void> {
+  if (!interaction.memberPermissions.has(PermissionFlagsBits.Administrator)) {
+    await interaction.reply(ADMINS_ONLY);
+    return;
+  }
+  const [first, ...rest] = splitMessage(renderHelp());
+  await interaction.reply({ content: first ?? '', flags: MessageFlags.Ephemeral });
+  for (const part of rest) await interaction.followUp({ content: part, flags: MessageFlags.Ephemeral });
+}
+
 function describeSettings(settings: Settings): string {
   return [
     `Pod size: ${settings.podSize}`,
@@ -164,7 +196,7 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
   const { guild } = interaction;
   // Discord's own limit on who sees the command can be changed per server, so it is checked here too.
   if (!interaction.memberPermissions.has(PermissionFlagsBits.Administrator)) {
-    await interaction.reply({ content: 'Only administrators can use `/pilot`.', flags: MessageFlags.Ephemeral });
+    await interaction.reply(ADMINS_ONLY);
     return;
   }
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
