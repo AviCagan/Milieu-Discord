@@ -81,7 +81,9 @@ async function remove(message: Message<true>, db: Db): Promise<void> {
  * sender's nickname.
  */
 export async function handleRoomMessage(message: Message, db: Db): Promise<void> {
-  if (!message.inGuild() || message.author.bot || message.webhookId) return;
+  // The bot's own posts and the voice notes it relays are left alone. Another bot's post is not:
+  // it is handled like anyone else's, which in a member's room means it is removed.
+  if (!message.inGuild() || message.webhookId || message.author.id === message.guild.client.user.id) return;
   // The catch-up pass must not pick up a message that is being dealt with right now.
   if (inHand.has(message.id)) return;
   inHand.add(message.id);
@@ -204,7 +206,7 @@ export async function catchUpRooms(guild: Guild, db: Db, now: Date): Promise<voi
     if (!recent) continue;
     // Oldest first, so notes are passed on in the order they were recorded.
     const waiting = [...recent.values()]
-      .filter((message) => !message.author.bot && !message.webhookId && message.author.id !== guild.client.user.id)
+      .filter((message) => !message.webhookId && message.author.id !== guild.client.user.id)
       .filter((message) => now.getTime() - message.createdTimestamp >= CATCH_UP_AFTER_MS)
       .filter((message) => !inHand.has(message.id) && !caughtUp.has(message.id))
       .sort((a, b) => a.createdTimestamp - b.createdTimestamp);

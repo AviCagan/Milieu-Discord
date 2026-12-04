@@ -91,6 +91,25 @@ test('signing up gives a waiting room above a front desk, with nothing left to a
   assert.match(lastPost(stage.staff), /Sign-up 1: \*\*Amber Fox\*\*/);
 });
 
+test('another bot in the server is never counted as a person', async () => {
+  // A listing site's bot has been in the server since before anyone signed up.
+  assert.deepEqual(await counts(db, server.id), { signedUp: 1, waiting: 1, seated: 0, pods: 0 });
+  const rooms = server.channels.size;
+  await handleJoin(server.member('helper-bot'), db);
+  assert.equal(server.channels.size, rooms, 'it gets no rooms');
+  assert.match(await signUp(stage, 'helper-bot', { nickname: 'Robo Friend', gender: 'man' }), /cannot join a pod/);
+  assert.equal(await memberByUser(db, server.id, 'helper-bot'), undefined, 'and is not on record at all');
+  assert.deepEqual(await counts(db, server.id), { signedUp: 1, waiting: 1, seated: 0, pods: 0 });
+  // If it ever posts in a member's room, the post is removed and nothing is passed on.
+  const room = await podRoomOf(stage, 'u1');
+  const post = server.message('helper-bot', room, { voiceSeconds: 5 });
+  await handleRoomMessage(post, db);
+  assert.equal(post.removed, true);
+  // Leaving changes nothing either.
+  await handleLeave(guild, 'helper-bot', db);
+  assert.deepEqual(await counts(db, server.id), { signedUp: 1, waiting: 1, seated: 0, pods: 0 });
+});
+
 test('a voice note sent before pods open is held back', async () => {
   const room = await podRoomOf(stage, 'u1');
   const note = server.message('u1', room, { voiceSeconds: 10 });
