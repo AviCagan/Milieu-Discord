@@ -47,6 +47,7 @@ import {
   handleReportWho,
 } from './reports.js';
 import { handleBlockReaction, handleBlockReactionRemoved } from './safety.js';
+import { nudgeUnfinishedSignUps } from './signUpNudge.js';
 import { buildDigest, notifyStaff } from './staff.js';
 import { BACK_BUTTON } from './waiting.js';
 
@@ -155,6 +156,7 @@ async function tick(): Promise<void> {
     if (ticks % SWEEP_EVERY_TICKS === 0) {
       guarded(`check quiet members in ${guild.name}`, () => runHabitSweep(guild, db, now));
       guarded(`catch up on rooms in ${guild.name}`, () => catchUpRooms(guild, db, now));
+      guarded(`remind people in ${guild.name} to finish signing up`, async () => void (await nudgeUnfinishedSignUps(guild, db, now)));
     }
   }
   if (ticks % DIGEST_EVERY_TICKS === 0) await postDueDigests(now);

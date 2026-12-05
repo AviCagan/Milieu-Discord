@@ -1301,6 +1301,10 @@ export async function eraseMember(db: Db, memberId: number): Promise<void> {
     await tx.query('delete from note_copies where note_id in (select id from notes where member_id = $1)', [memberId]);
     await tx.query(`update member_reports set details = '' where reporter_id = $1`, [memberId]);
     await tx.query(
+      'delete from intake_nudges n using members m where m.id = $1 and n.guild_id = m.guild_id and n.user_id = m.user_id',
+      [memberId],
+    );
+    await tx.query(
       `update members set
          user_id = 'erased-' || id, nickname = null, avatar = null, gender = null, age_band = null, interests = null,
          adult_confirmed_at = null, room_channel_id = null, desk_channel_id = null, waiting_message_id = null,
@@ -1309,6 +1313,35 @@ export async function eraseMember(db: Db, memberId: number): Promise<void> {
       [memberId],
     );
   });
+}
+
+// ---- The reminder to finish signing up ----
+
+/** Where each person on record has got to with signing up, by their Discord account. */
+export async function signUpProgress(
+  db: Db,
+  guildId: string,
+): Promise<Map<string, { signedUp: boolean; removed: boolean; answeredForm: boolean }>> {
+  const rows = await db.query<{ user_id: string; signed_up: boolean; removed: boolean; answered: boolean }>(
+    `select user_id, signed_up_at is not null as signed_up, removed_at is not null as removed, gender is not null as answered
+     from members where guild_id = $1`,
+    [guildId],
+  );
+  return new Map(rows.map((row) => [row.user_id, { signedUp: row.signed_up, removed: row.removed, answeredForm: row.answered }]));
+}
+
+/** Everyone in this server who has already been sent the reminder, whether or not it reached them. */
+export async function nudgedToSignUp(db: Db, guildId: string): Promise<Set<string>> {
+  const rows = await db.query<{ user_id: string }>('select user_id from intake_nudges where guild_id = $1', [guildId]);
+  return new Set(rows.map((row) => row.user_id));
+}
+
+export async function recordSignUpNudge(db: Db, guildId: string, userId: string, now: Date, reached: boolean): Promise<void> {
+  await db.query(
+    `insert into intake_nudges (guild_id, user_id, nudged_at, reached) values ($1, $2, $3, $4)
+     on conflict (guild_id, user_id) do nothing`,
+    [guildId, userId, now, reached],
+  );
 }
 
 // ---- Starting again ----

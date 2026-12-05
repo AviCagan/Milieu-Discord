@@ -26,6 +26,7 @@ Each member uses two channels, and Discord allows 500 a server, so one server ho
 ## What is built
 
 - **Sign-up.** Everything is asked while signing up, in three steps, and nothing is left for the front desk. First a form: gender (male, female or other), age range, interests, how often they feel lonely, and an 18+ box. Then a profile picture, with nothing to open or scroll: a sheet shows 20 pictures with a button for each, and tapping one shows it in 6 colours with a button for each. Then a nickname: five to choose from, such as "Amber Fox", with five others available up to three times. Nobody types their own. A nickname belongs to one person: it is never offered once someone has it, and two people choosing at the same time are never shown the same one. A name that could lead back to the person's Discord username or display name is never offered to them.
+- **Sign-up reminder.** Anyone who joined the server at least six hours ago and has not finished signing up gets one direct message from the bot with a link to the sign-up channel. It is sent once ever per person, and never to staff accounts, bots or people staff removed. A direct message is used because these people have no front desk yet. Someone whose direct messages are closed cannot be reached and is not tried again. At most five are sent every ten minutes, because Discord slows down a bot that opens many direct messages at once. Staff are told how many were sent.
 - **Waiting room.** Until a member is in a pod, their room says that pods will start soon, once there are enough people. It gives no numbers: members are not told how many have signed up or how many are needed. Staff see the counts in the staff channel and with `/pilot status`.
 - **First pods.** When the launch number of people have signed up, everyone waiting is placed into pods and the pods open, without staff doing anything. Half the pods are single-gender and half mixed, chosen at random. Mixed pods are balanced. Half of each kind aim for a narrow age range.
 - **After the first pods.** Someone waiting takes a seat that frees up in a pod they fit, and when a full pod's worth of people are waiting they become a new pod.
@@ -186,6 +187,7 @@ The tests use an in-process Postgres, so nothing needs installing. To run them a
 | `src/nicknames.ts` | The nicknames and profile pictures offered at sign-up, and the checks on a nickname staff type |
 | `src/waiting.ts` | The waiting room's live count and the "I'm back" button |
 | `src/prompts.ts` | Sending prompts |
+| `src/signUpNudge.ts` | The one reminder to people who joined but did not finish signing up |
 | `src/habit.ts` | Nudges, and moving a member who stays quiet to a waiting room |
 | `src/roles.ts` | The inactive role |
 | `src/checkins.ts` | The weekly check-in and its reminder, the stay-with picks and the exit survey |

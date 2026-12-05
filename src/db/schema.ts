@@ -279,6 +279,21 @@ const MIGRATIONS: { name: string; statements: string[] }[] = [
       `update member_reports set warned_at = handled_at where status = 'warned'`,
     ],
   },
+  {
+    name: '013_sign_up_nudges',
+    statements: [
+      // Who has been sent the one reminder to finish signing up, so nobody is sent it twice.
+      // Kept apart from members, because most of these people never signed up at all.
+      `create table intake_nudges (
+        guild_id text not null,
+        user_id text not null,
+        nudged_at timestamptz not null,
+        reached boolean not null,
+        primary key (guild_id, user_id)
+      )`,
+      `alter table intake_nudges enable row level security`,
+    ],
+  },
 ];
 
 export async function migrate(db: Db): Promise<string[]> {

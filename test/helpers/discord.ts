@@ -220,6 +220,14 @@ export class FakeServer {
   readonly unkickable = new Set<string>();
   /** Everyone the bot has removed from the server. */
   readonly kicked: string[] = [];
+  /** When each person joined the server. */
+  readonly joinedAt = new Map<string, Date>();
+  /** Every direct message the bot has sent. */
+  readonly dms: { userId: string; content: string }[] = [];
+  /** People who do not accept direct messages from the server's members. */
+  readonly dmsClosed = new Set<string>();
+  /** Set while Discord is refusing new direct messages because the bot is opening them too fast. */
+  dmsTooFast = false;
 
   /** A channel made by hand, such as the staff channel. */
   addRoom(): FakeRoom {
@@ -308,8 +316,9 @@ export class FakeServer {
     return guild as unknown as Guild;
   }
 
-  join(userId: string, options: { admin?: boolean; bot?: boolean } = {}): GuildMember {
+  join(userId: string, options: { admin?: boolean; bot?: boolean; at?: Date } = {}): GuildMember {
     this.people.set(userId, { admin: options.admin ?? false, bot: options.bot ?? false, roles: new Set() });
+    this.joinedAt.set(userId, options.at ?? new Date());
     return this.member(userId);
   }
 
@@ -321,6 +330,13 @@ export class FakeServer {
       id: userId,
       guild: this.guild,
       user: { bot: person.bot },
+      joinedTimestamp: this.joinedAt.get(userId)?.getTime() ?? null,
+      // A direct message. The codes are the ones Discord gives for each refusal.
+      send: async (content: string) => {
+        if (this.dmsTooFast) throw Object.assign(new Error('You are opening direct messages too fast.'), { code: 40003 });
+        if (this.dmsClosed.has(userId)) throw Object.assign(new Error('Cannot send messages to this user'), { code: 50007 });
+        this.dms.push({ userId, content });
+      },
       permissions: { has: () => person.admin },
       roles: {
         add: async (roleId: string) => void person.roles.add(roleId),
