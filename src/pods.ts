@@ -7,6 +7,7 @@ import {
   closePod,
   combinePods,
   createPods,
+  dailyPrompts,
   hasLaunched,
   lastClosedPods,
   mutualKeepPairs,
@@ -33,6 +34,7 @@ import {
 import { refreshPodCards } from './podCard.js';
 import { pinging } from './notify.js';
 import { podNumbers, podTitle } from './podNames.js';
+import { sendOpeningPrompts } from './prompts.js';
 import { seeded } from './random.js';
 import { fetchRoom } from './rooms.js';
 import type { Settings } from './settings.js';
@@ -60,6 +62,9 @@ async function bondsIn(db: Db, guildId: string): Promise<Bonds> {
 }
 
 const INTRODUCTION = '**Your pod is open.** Say hello with a voice note: who are you, and what made you want to join?';
+// When staff have a daily prompt list, the first prompt follows this message.
+const INTRODUCTION_WITH_PROMPT =
+  '**Your pod is open.** Say hello with a voice note, then answer today’s prompt, just below. A new prompt arrives here every day.';
 
 /**
  * Match the people who are waiting into pods and open them. The first pods need the
@@ -94,15 +99,23 @@ export async function openPods(guild: Guild, db: Db, settings: Settings, seed: n
   const names = podNumbers(planned.length, await usedPodNames(db, guild.id), seeded(seed));
   const opened = await db.transaction((tx) => createPods(tx, guild.id, planned, names));
 
+  const introduction = (await dailyPrompts(db, guild.id)).length > 0 ? INTRODUCTION_WITH_PROMPT : INTRODUCTION;
   for (const pod of opened) {
     await refreshPodCards(guild, db, pod.podId, settings.noteCapSeconds);
     for (const mate of await podRoster(db, pod.podId)) {
       const room = await fetchRoom(guild, mate.roomChannelId);
       await room
-        ?.send(pinging(mate.userId, INTRODUCTION))
+        ?.send(pinging(mate.userId, introduction))
         .catch((error) => console.error(`Pod ${pod.podId}: could not post the introduction:`, error));
     }
   }
+  // Each new pod starts at the top of the daily prompt list, the moment it opens.
+  await sendOpeningPrompts(
+    guild,
+    db,
+    opened.map((pod) => pod.podId),
+    new Date(),
+  );
   // Anyone still waiting sees the new count.
   await refreshWaitingRooms(guild, db);
   return { opened, waiting: candidates.length - planned.reduce((sum, pod) => sum + pod.members.length, 0), first };

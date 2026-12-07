@@ -33,7 +33,8 @@ import {
 } from './intake.js';
 import { handleBack, runHabitSweep } from './habit.js';
 import { handleJoin, handleLeave, syncRooms } from './members.js';
-import { sendDuePrompts } from './prompts.js';
+import { PROMPTS_FORM_PREFIX, handlePromptsForm } from './promptList.js';
+import { sendDailyPrompts, sendDuePrompts } from './prompts.js';
 import { catchUpRooms, handleRoomMessage, mirrorReaction } from './relay.js';
 import {
   REPORT_ACT_PREFIX,
@@ -114,6 +115,8 @@ async function routeInteraction(interaction: Interaction): Promise<void> {
     await handleSurveyForm(interaction, db);
   } else if (interaction.isModalSubmit() && interaction.customId === INTAKE_FORM) {
     await handleIntakeForm(interaction, db);
+  } else if (interaction.isModalSubmit() && interaction.customId.startsWith(PROMPTS_FORM_PREFIX)) {
+    await handlePromptsForm(interaction, db);
   } else if (interaction.isStringSelectMenu() && interaction.customId === KEEP_PICK) {
     await handleKeepPick(interaction, db);
   } else if (interaction.isButton() && interaction.customId === INTAKE_PICTURE_AGAIN) {
@@ -145,7 +148,7 @@ const SWEEP_EVERY_TICKS = 10;
 const DIGEST_EVERY_TICKS = 5;
 let ticks = 0;
 
-/** The once-a-minute heartbeat: send due prompts, and at longer intervals check on quiet members and the digest. */
+/** The once-a-minute heartbeat: send due prompts, one-off and daily, and at longer intervals check on quiet members and the digest. */
 async function tick(): Promise<void> {
   ticks += 1;
   const now = new Date();
@@ -153,6 +156,7 @@ async function tick(): Promise<void> {
     const guild = client.guilds.cache.get(guildId);
     if (!guild) continue;
     guarded(`send prompts in ${guild.name}`, () => sendDuePrompts(guild, db, now));
+    guarded(`send daily prompts in ${guild.name}`, () => sendDailyPrompts(guild, db, now));
     if (ticks % SWEEP_EVERY_TICKS === 0) {
       guarded(`check quiet members in ${guild.name}`, () => runHabitSweep(guild, db, now));
       guarded(`catch up on rooms in ${guild.name}`, () => catchUpRooms(guild, db, now));

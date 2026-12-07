@@ -294,6 +294,33 @@ const MIGRATIONS: { name: string; statements: string[] }[] = [
       `alter table intake_nudges enable row level security`,
     ],
   },
+  {
+    name: '014_daily_prompts',
+    statements: [
+      // The staff's ordered list of prompts. Every pod works through it at its own pace.
+      // A prompt taken off the list keeps its row, so what each pod was sent stays on record.
+      `create table daily_prompts (
+        id integer generated always as identity primary key,
+        guild_id text not null,
+        body text not null,
+        position integer not null,
+        created_by text not null,
+        created_at timestamptz not null default now(),
+        removed_at timestamptz
+      )`,
+      `create index daily_prompts_order on daily_prompts (guild_id, position) where removed_at is null`,
+      `alter table daily_prompts enable row level security`,
+      // Which prompts a pod has had, and when. A pod is never sent the same one twice.
+      `create table pod_prompts (
+        pod_id integer not null references pods (id),
+        prompt_id integer not null references daily_prompts (id),
+        sent_at timestamptz not null,
+        rooms_reached integer,
+        primary key (pod_id, prompt_id)
+      )`,
+      `alter table pod_prompts enable row level security`,
+    ],
+  },
 ];
 
 export async function migrate(db: Db): Promise<string[]> {

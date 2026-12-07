@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { ApplicationCommandOptionType } from 'discord.js';
 import { pilotCommand, renderHelp } from '../src/commands.js';
 import { loadConfig } from '../src/config.js';
 import { connectionOptions } from '../src/db/client.js';
@@ -273,20 +274,28 @@ test('a time gone by is put in plain words for the list of notes to report', () 
   assert.equal(ago(back(3 * 24 * 60), now), '3 days ago');
 });
 
-test('/help lists every staff command with what it does, and fits in one message', () => {
+test('/help lists every staff command with what it does, in messages Discord will take', () => {
   const help = renderHelp();
   const commands = pilotCommand.toJSON().options ?? [];
   assert.ok(commands.length >= 15);
   for (const command of commands) {
-    assert.ok(help.includes(`\`/pilot ${command.name}`), `${command.name} is listed`);
-    assert.ok(help.includes(command.description), `${command.name} is explained`);
     assert.ok(command.description.length <= 100, `${command.name}: Discord allows 100 characters`);
+    // A group, such as the daily prompt list, is listed command by command.
+    const group = command.type === ApplicationCommandOptionType.SubcommandGroup ? (command.options ?? []) : null;
+    for (const listed of group ?? [command]) {
+      const name = group ? `${command.name} ${listed.name}` : listed.name;
+      assert.ok(help.includes(`\`/pilot ${name}`), `${name} is listed`);
+      assert.ok(help.includes(listed.description), `${name} is explained`);
+      assert.ok(listed.description.length <= 100, `${name}: Discord allows 100 characters`);
+    }
   }
+  assert.match(help, /`\/pilot prompts add \[text\] \[position\]` · /);
+  assert.match(help, /`\/pilot prompts move from to` · /);
   // Options that must be given are shown plainly, and ones that can be left out in brackets.
   assert.match(help, /`\/pilot remove nickname \[from_server\]` · /);
   assert.match(help, /`\/pilot reset server_name` · /);
   assert.match(help, /`\/help` · /);
-  assert.ok(help.length <= 2000, 'one Discord message');
+  for (const part of splitMessage(help)) assert.ok(part.length <= 2000, 'each part fits in a Discord message');
 });
 
 test('a nickname with an offensive word is refused, however it is spelled', () => {

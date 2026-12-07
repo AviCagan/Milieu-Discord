@@ -6,6 +6,7 @@ import {
   MessageFlags,
   PermissionFlagsBits,
   SlashCommandBuilder,
+  type SlashCommandIntegerOption,
   type SlashCommandSubcommandBuilder,
   type ChatInputCommandInteraction,
 } from 'discord.js';
@@ -36,6 +37,7 @@ import {
 } from './members.js';
 import { oneAtATime, settlePods } from './placement.js';
 import { describeOpened, openPods } from './pods.js';
+import { MAX_PROMPT_LENGTH, PROMPTS_GROUP, handlePromptList, promptsForm } from './promptList.js';
 import { latestVoiceNoteBy, sendDuePrompts } from './prompts.js';
 import { buildExport } from './export.js';
 import { resetPilot } from './reset.js';
@@ -52,7 +54,6 @@ const NUMBER_OPTIONS: { option: string; setting: NumberSetting; description: str
   { option: 'digest_hour_utc', setting: 'digestHourUtc', description: 'Hour of the daily digest, 0 to 23, UTC' },
 ];
 
-const MAX_PROMPT_LENGTH = 1500;
 const MAX_DELAY_MINUTES = 7 * 24 * 60;
 // How far back in the staff channel to look for the staff member's recorded prompt.
 const RECENT_MESSAGES = 30;
@@ -102,7 +103,7 @@ export const pilotCommand = (() => {
   command.addSubcommand((sub) =>
     sub
       .setName('prompt')
-      .setDescription('Send a prompt to pods: type it, or record a voice note here first and leave text empty')
+      .setDescription('Send an extra prompt now, outside the daily list: type it, or record a voice note here first')
       .addStringOption((option) => option.setName('text').setDescription('The prompt, if typed').setMaxLength(MAX_PROMPT_LENGTH))
       .addIntegerOption((option) => option.setName('pod').setDescription('One pod number; leave empty for every pod').setMinValue(1))
       .addIntegerOption((option) =>
@@ -111,6 +112,43 @@ export const pilotCommand = (() => {
           .setDescription('Send this many minutes from now; leave empty to send straight away')
           .setMinValue(1)
           .setMaxValue(MAX_DELAY_MINUTES),
+      ),
+  );
+  const position = (name: string, description: string) => (option: SlashCommandIntegerOption) =>
+    option.setName(name).setDescription(description).setMinValue(1).setRequired(true);
+  command.addSubcommandGroup((group) =>
+    group
+      .setName(PROMPTS_GROUP)
+      .setDescription('The daily prompt list: each pod gets one prompt a day, in order, starting when it opens')
+      .addSubcommand((sub) => sub.setName('list').setDescription('Show the daily prompt list and how far each pod has got'))
+      .addSubcommand((sub) =>
+        sub
+          .setName('add')
+          .setDescription('Add to the daily prompt list. Leave text empty to paste several at once, one on each line')
+          .addStringOption((option) => option.setName('text').setDescription('One prompt').setMaxLength(MAX_PROMPT_LENGTH))
+          .addIntegerOption((option) =>
+            option.setName('position').setDescription('Where in the list it goes; leave empty for the end').setMinValue(1),
+          ),
+      )
+      .addSubcommand((sub) =>
+        sub
+          .setName('move')
+          .setDescription('Move a prompt to another place in the daily list')
+          .addIntegerOption(position('from', 'The number of the prompt to move'))
+          .addIntegerOption(position('to', 'The number it should have')),
+      )
+      .addSubcommand((sub) =>
+        sub
+          .setName('remove')
+          .setDescription('Take a prompt off the daily list')
+          .addIntegerOption(position('number', 'The number of the prompt')),
+      )
+      .addSubcommand((sub) =>
+        sub
+          .setName('edit')
+          .setDescription('Change the wording of a prompt on the daily list')
+          .addIntegerOption(position('number', 'The number of the prompt'))
+          .addStringOption((option) => option.setName('text').setDescription('The new wording').setMaxLength(MAX_PROMPT_LENGTH).setRequired(true)),
       ),
   );
   command.addSubcommand((sub) =>
@@ -174,10 +212,14 @@ export const helpCommand = new SlashCommandBuilder()
 /** The list `/help` shows. It is built from the commands themselves, so it cannot fall out of date. */
 export function renderHelp(): string {
   const lines = ['**Staff commands.** Only administrators can use these. An option in [brackets] can be left out.'];
-  for (const sub of pilotCommand.toJSON().options ?? []) {
-    if (sub.type !== ApplicationCommandOptionType.Subcommand) continue;
+  const line = (path: string, sub: { name: string; description: string; options?: { name: string; required?: boolean }[] }) => {
     const options = (sub.options ?? []).map((option) => (option.required ? option.name : `[${option.name}]`));
-    lines.push(`\`/pilot ${[sub.name, ...options].join(' ')}\` · ${sub.description}`);
+    lines.push(`\`/pilot ${[path, sub.name, ...options].filter(Boolean).join(' ')}\` · ${sub.description}`);
+  };
+  for (const sub of pilotCommand.toJSON().options ?? []) {
+    if (sub.type === ApplicationCommandOptionType.Subcommand) line('', sub);
+    // A group of commands, such as the ones for the daily prompt list, is listed one by one.
+    if (sub.type === ApplicationCommandOptionType.SubcommandGroup) for (const inner of sub.options ?? []) line(sub.name, inner);
   }
   lines.push(`\`/${helpCommand.name}\` · ${helpCommand.description}`);
   return lines.join('\n');
@@ -212,12 +254,23 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
     await interaction.reply(ADMINS_ONLY);
     return;
   }
+  const group = interaction.options.getSubcommandGroup(false);
+  const subcommand = interaction.options.getSubcommand();
+  // Several prompts at once are pasted into a pop-up, which has to be the first answer to the command.
+  if (group === PROMPTS_GROUP && subcommand === 'add' && !interaction.options.getString('text')?.trim()) {
+    await interaction.showModal(promptsForm(interaction.options.getInteger('position')));
+    return;
+  }
   await interaction.deferReply({ flags: MessageFlags.Ephemeral });
   const { staffChannelId, settings } = await getGuildSettings(db, guild.id);
 
-  const subcommand = interaction.options.getSubcommand();
   if (subcommand !== 'setup' && !staffChannelId) {
     await interaction.editReply('Run `/pilot setup` first to choose the staff channel.');
+    return;
+  }
+  // `/pilot prompts remove` and `/pilot remove` share a name, so the group is settled first.
+  if (group === PROMPTS_GROUP) {
+    await handlePromptList(interaction, db, subcommand);
     return;
   }
 
@@ -485,7 +538,7 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
       const result = await oneAtATime(guild.id, () => resetPilot(guild, db));
       const done = [
         `**The pilot has been reset.** ${result.forgotten} sign-up(s) forgotten and ${result.deleted} channel(s) deleted.`,
-        `Sign-up is open in <#${result.intakeId}>, and reports arrive in <#${result.reportsId}>. The settings were kept.`,
+        `Sign-up is open in <#${result.intakeId}>, and reports arrive in <#${result.reportsId}>. The settings and the daily prompt list were kept.`,
         result.leftAlone.length > 0
           ? `Not made by the bot, so left alone: ${result.leftAlone.map((name) => `#${name}`).join(', ')}.`
           : '',

@@ -820,6 +820,179 @@ export async function setPromptReach(db: Db, promptId: number, roomsReached: num
   await db.query('update prompts set rooms_reached = $2 where id = $1', [promptId, roomsReached]);
 }
 
+// ---- The daily prompt list ----
+
+/** One prompt on the staff's list. `position` counts from 1, which is how staff name it in a command. */
+export interface DailyPrompt {
+  id: number;
+  position: number;
+  body: string;
+}
+
+/** The list, in the order pods get it. */
+export async function dailyPrompts(db: Db, guildId: string): Promise<DailyPrompt[]> {
+  return db.query<{ id: number; position: number; body: string }>(
+    'select id, position, body from daily_prompts where guild_id = $1 and removed_at is null order by position, id',
+    [guildId],
+  );
+}
+
+/** Number the list 1, 2, 3 in the order given. */
+async function saveOrder(tx: Db, ordered: { id: number }[]): Promise<void> {
+  for (const [index, prompt] of ordered.entries()) {
+    await tx.query('update daily_prompts set position = $2 where id = $1 and position <> $2', [prompt.id, index + 1]);
+  }
+}
+
+/**
+ * Add prompts to the list, together and in the order given: at `position`, moving later ones
+ * down, or at the end when no position is given. Returns the position of the first one added.
+ */
+export async function addDailyPrompts(
+  db: Db,
+  guildId: string,
+  bodies: string[],
+  position: number | null,
+  createdBy: string,
+): Promise<number> {
+  return db.transaction(async (tx) => {
+    const list: { id: number }[] = await dailyPrompts(tx, guildId);
+    const at = Math.min(Math.max(position ?? list.length + 1, 1), list.length + 1);
+    const added: { id: number }[] = [];
+    for (const body of bodies) {
+      const [row] = await tx.query<{ id: number }>(
+        'insert into daily_prompts (guild_id, body, position, created_by) values ($1, $2, 0, $3) returning id',
+        [guildId, body, createdBy],
+      );
+      if (!row) throw new Error('Could not save the prompt.');
+      added.push(row);
+    }
+    list.splice(at - 1, 0, ...added);
+    await saveOrder(tx, list);
+    return at;
+  });
+}
+
+/** Move the prompt at one position to another. Returns it, or nothing if there is no such prompt. */
+export async function moveDailyPrompt(db: Db, guildId: string, from: number, to: number): Promise<DailyPrompt | undefined> {
+  return db.transaction(async (tx) => {
+    const list = await dailyPrompts(tx, guildId);
+    const moved = list[from - 1];
+    if (!moved) return undefined;
+    const rest = list.filter((prompt) => prompt.id !== moved.id);
+    const at = Math.min(Math.max(to, 1), list.length);
+    rest.splice(at - 1, 0, moved);
+    await saveOrder(tx, rest);
+    return { ...moved, position: at };
+  });
+}
+
+/** Take the prompt at this position off the list. Pods that have not had it never will. */
+export async function removeDailyPrompt(db: Db, guildId: string, position: number, now: Date): Promise<DailyPrompt | undefined> {
+  return db.transaction(async (tx) => {
+    const list = await dailyPrompts(tx, guildId);
+    const removed = list[position - 1];
+    if (!removed) return undefined;
+    await tx.query('update daily_prompts set removed_at = $2 where id = $1', [removed.id, now]);
+    await saveOrder(
+      tx,
+      list.filter((prompt) => prompt.id !== removed.id),
+    );
+    return removed;
+  });
+}
+
+/** Change the wording of the prompt at this position. Returns it as it was. Pods that have had it are not sent it again. */
+export async function editDailyPrompt(db: Db, guildId: string, position: number, body: string): Promise<DailyPrompt | undefined> {
+  const before = (await dailyPrompts(db, guildId))[position - 1];
+  if (!before) return undefined;
+  await db.query('update daily_prompts set body = $2 where id = $1', [before.id, body]);
+  return before;
+}
+
+/** The first prompt on the list that this pod has not had. */
+export async function nextDailyPrompt(db: Db, guildId: string, podId: number): Promise<DailyPrompt | undefined> {
+  const [row] = await db.query<{ id: number; position: number; body: string }>(
+    `select d.id, d.position, d.body from daily_prompts d
+     where d.guild_id = $1 and d.removed_at is null
+       and not exists (select 1 from pod_prompts pp where pp.pod_id = $2 and pp.prompt_id = d.id)
+     order by d.position, d.id limit 1`,
+    [guildId, podId],
+  );
+  return row;
+}
+
+/**
+ * Open pods with someone in them that are due a prompt: there is one on the list they have
+ * not had, and they have been sent none since `since`.
+ */
+export async function podsDueDailyPrompt(db: Db, guildId: string, since: Date): Promise<number[]> {
+  const rows = await db.query<{ id: number }>(
+    `select p.id from pods p
+     where p.guild_id = $1 and p.closed_at is null
+       and exists (select 1 from seats s where s.pod_id = p.id and s.left_at is null)
+       and not exists (select 1 from pod_prompts pp where pp.pod_id = p.id and pp.sent_at > $2)
+       and exists (
+         select 1 from daily_prompts d
+         where d.guild_id = p.guild_id and d.removed_at is null
+           and not exists (select 1 from pod_prompts pp where pp.pod_id = p.id and pp.prompt_id = d.id)
+       )
+     order by p.id`,
+    [guildId, since],
+  );
+  return rows.map((row) => row.id);
+}
+
+/**
+ * Mark a prompt as this pod's, before it is sent, so it can never go out twice. Refused if
+ * the pod has had this prompt, or has been sent any prompt since `since`.
+ */
+export async function claimDailyPrompt(db: Db, podId: number, promptId: number, now: Date, since: Date): Promise<boolean> {
+  const rows = await db.query(
+    `insert into pod_prompts (pod_id, prompt_id, sent_at)
+     select $1::int, $2::int, $3::timestamptz
+     where not exists (select 1 from pod_prompts where pod_id = $1::int and sent_at > $4::timestamptz)
+     on conflict do nothing returning pod_id`,
+    [podId, promptId, now, since],
+  );
+  return rows.length > 0;
+}
+
+export async function setDailyPromptReach(db: Db, podId: number, promptId: number, roomsReached: number): Promise<void> {
+  await db.query('update pod_prompts set rooms_reached = $3 where pod_id = $1 and prompt_id = $2', [podId, promptId, roomsReached]);
+}
+
+/** How far an open pod has got through the list. */
+export interface PromptProgress {
+  podId: number;
+  name: string;
+  /** The prompts this pod has had, including any since taken off the list. */
+  had: Set<number>;
+  lastSentAt: Date | null;
+}
+
+export async function promptProgress(db: Db, guildId: string): Promise<PromptProgress[]> {
+  const pods = await db.query<{ id: number; name: string }>(
+    'select id, name from pods where guild_id = $1 and closed_at is null order by name, id',
+    [guildId],
+  );
+  const sent = await db.query<{ pod_id: number; prompt_id: number; sent_at: Date | string }>(
+    `select pp.pod_id, pp.prompt_id, pp.sent_at from pod_prompts pp
+     join pods p on p.id = pp.pod_id where p.guild_id = $1 and p.closed_at is null`,
+    [guildId],
+  );
+  return pods.map((pod) => {
+    const rows = sent.filter((row) => row.pod_id === pod.id);
+    const times = rows.map((row) => new Date(row.sent_at).getTime());
+    return {
+      podId: pod.id,
+      name: pod.name,
+      had: new Set(rows.map((row) => row.prompt_id)),
+      lastSentAt: times.length > 0 ? new Date(Math.max(...times)) : null,
+    };
+  });
+}
+
 /**
  * One room for everyone seated in a pod, or in every open pod: their pod rooms, for things
  * the whole pod hears, or their front desks, for things said to each member alone.
@@ -1280,6 +1453,13 @@ export async function combinePods(
   for (const { member_id } of members) {
     await tx.query('insert into seats (pod_id, member_id) values ($1, $2)', [row.id, member_id]);
   }
+  // The new pod carries on down the prompt list from where its pods had got to, so nobody is
+  // sent a prompt they have already had.
+  await tx.query(
+    `insert into pod_prompts (pod_id, prompt_id, sent_at)
+     select $1::int, prompt_id, max(sent_at) from pod_prompts where pod_id in (${list}) group by prompt_id`,
+    [row.id],
+  );
   return row.id;
 }
 
@@ -1357,7 +1537,8 @@ export async function memberChannels(db: Db, guildId: string): Promise<string[]>
 
 /**
  * Forget everyone and everything that happened in this server: members, pods, notes, answers,
- * reports, blocks and prompts. The settings, the staff channel and the two shared channels
+ * reports, blocks, one-off prompts and how far each pod had got down the daily prompt list.
+ * The settings, the daily prompt list itself, the staff channel and the two shared channels
  * are kept. Returns how many members were forgotten.
  */
 export async function wipeGuild(db: Db, guildId: string): Promise<number> {
@@ -1372,6 +1553,7 @@ export async function wipeGuild(db: Db, guildId: string): Promise<number> {
     await tx.query(`delete from note_copies where note_id in (select id from notes where pod_id in (${pods}))`, [guildId]);
     await tx.query(`delete from notes where pod_id in (${pods})`, [guildId]);
     await tx.query('delete from prompts where guild_id = $1', [guildId]);
+    await tx.query(`delete from pod_prompts where pod_id in (${pods})`, [guildId]);
     await tx.query(`delete from seats where pod_id in (${pods})`, [guildId]);
     await tx.query('delete from pods where guild_id = $1', [guildId]);
     const forgotten = await tx.query('delete from members where guild_id = $1 returning id', [guildId]);
@@ -1385,7 +1567,7 @@ export async function wipeGuild(db: Db, guildId: string): Promise<number> {
     );
     if (left?.rows === 0) {
       await tx.query(
-        `truncate table keep_picks, member_reports, blocks, answers, note_copies, notes, prompts, seats, pods, members
+        `truncate table keep_picks, member_reports, blocks, answers, note_copies, notes, prompts, pod_prompts, seats, pods, members
          restart identity`,
       );
     }
