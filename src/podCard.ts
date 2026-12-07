@@ -2,7 +2,7 @@ import type { Guild } from 'discord.js';
 import type { Db } from './db/client.js';
 import { podName, podRoster, setCardMessage, setWaitingMessage, type PodMate } from './db/store.js';
 import { podTitle } from './podNames.js';
-import { POD_ROOM_NAME, fetchRoom } from './rooms.js';
+import { POD_ROOM_NAME, fetchRoom, hostRoomName } from './rooms.js';
 import { formatDuration } from './voice.js';
 
 /** The pinned message that shows a member who is in their pod and when each last spoke. */
@@ -11,6 +11,7 @@ export function renderPodCard(
   viewerMemberId: number,
   noteCapSeconds: number,
 ): string {
+  const hosting = roster.some((mate) => mate.host && mate.memberId === viewerMemberId);
   const lines = roster.map((mate) => {
     const you = mate.memberId === viewerMemberId ? ' (you)' : '';
     // Discord turns <t:…:R> into "3 hours ago" and keeps it current on its own.
@@ -23,7 +24,10 @@ export function renderPodCard(
     '',
     `Hold the microphone button to record a voice note of up to ${formatDuration(noteCapSeconds)}. ` +
       'Everyone above hears it, and you hear theirs here. Typed messages are removed.',
-    'How to react to a note, mute someone or report someone is pinned at your front desk.',
+    // The host has no front desk. Their card says what they are here as.
+    hosting
+      ? 'You are the host here: an extra voice, not one of the pod’s members.'
+      : 'How to react to a note, mute someone or report someone is pinned at your front desk.',
   ].join('\n');
 }
 
@@ -45,9 +49,11 @@ export async function refreshPodCards(guild: Guild, db: Db, podId: number, noteC
         const edited = await room.messages.edit(mate.cardMessageId, card).catch(() => null);
         if (edited) return;
       }
+      // The host is in many pods, so each of their rooms is named after its pod.
+      const roomName = mate.host ? hostRoomName(name) : POD_ROOM_NAME;
       // One edit for both, because Discord allows a channel only two of these in ten minutes.
-      if (room.name !== POD_ROOM_NAME || room.topic !== podTitle(name)) {
-        await room.edit({ name: POD_ROOM_NAME, topic: podTitle(name) }).catch(() => undefined);
+      if (room.name !== roomName || room.topic !== podTitle(name)) {
+        await room.edit({ name: roomName, topic: podTitle(name) }).catch(() => undefined);
       }
       if (mate.waitingMessageId) {
         await room.messages.delete(mate.waitingMessageId).catch(() => undefined);

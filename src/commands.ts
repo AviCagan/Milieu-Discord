@@ -17,7 +17,9 @@ import {
   closePod,
   counts,
   getGuildSettings,
+  hostSeats,
   memberByNickname,
+  memberByUser,
   openSeat,
   openPodByName,
   removeBlocks,
@@ -35,6 +37,7 @@ import {
   restoreToPilot,
   syncRooms,
 } from './members.js';
+import { clearHostRooms, startHosting, stopHosting } from './host.js';
 import { oneAtATime, settlePods } from './placement.js';
 import { describeOpened, openPods } from './pods.js';
 import { MAX_PROMPT_LENGTH, PROMPTS_GROUP, handlePromptList, promptsForm } from './promptList.js';
@@ -54,6 +57,9 @@ const NUMBER_OPTIONS: { option: string; setting: NumberSetting; description: str
   { option: 'digest_hour_utc', setting: 'digestHourUtc', description: 'Hour of the daily digest, 0 to 23, UTC' },
 ];
 
+const HOST_GROUP = 'host';
+// What staff are told when they try to treat the host as a member.
+const IS_HOST = (nickname: string | null) => `**${nickname}** is the host, not a member. \`/pilot host off\` takes them out of every pod.`;
 const MAX_DELAY_MINUTES = 7 * 24 * 60;
 // How far back in the staff channel to look for the staff member's recorded prompt.
 const RECENT_MESSAGES = 30;
@@ -151,6 +157,18 @@ export const pilotCommand = (() => {
           .addStringOption((option) => option.setName('text').setDescription('The new wording').setMaxLength(MAX_PROMPT_LENGTH).setRequired(true)),
       ),
   );
+  command.addSubcommandGroup((group) =>
+    group
+      .setName(HOST_GROUP)
+      .setDescription('The host: one of the team in every pod under an ordinary nickname, to get people talking')
+      .addSubcommand((sub) =>
+        sub
+          .setName('on')
+          .setDescription('Put one of the team in every pod as an extra voice. Pods see an ordinary pod-mate')
+          .addUserOption((option) => option.setName('user').setDescription('Who hosts').setRequired(true)),
+      )
+      .addSubcommand((sub) => sub.setName('off').setDescription('Take the host out of every pod and delete their rooms')),
+  );
   command.addSubcommand((sub) =>
     sub.setName('exit-survey').setDescription('Post the end-of-pilot survey at the front desk of everyone in a pod'),
   );
@@ -247,6 +265,59 @@ function describeSettings(settings: Settings): string {
   ].join('\n');
 }
 
+/** `/pilot host on` and `/pilot host off`. */
+async function handleHost(interaction: ChatInputCommandInteraction<'cached'>, db: Db, subcommand: string): Promise<void> {
+  const { guild } = interaction;
+  const { hostUserId } = await getGuildSettings(db, guild.id);
+  if (subcommand === 'off') {
+    // Seats change one at a time in each server, so this waits its turn behind any placing.
+    const stopped = await oneAtATime(guild.id, () => stopHosting(guild, db));
+    if (!stopped) {
+      await interaction.editReply('There is no host.');
+      return;
+    }
+    const done = `**${stopped.nickname}** no longer hosts. They are out of ${stopped.pods} pod(s), and their rooms are deleted.`;
+    await interaction.editReply(done);
+    await notifyStaff(guild, db, done);
+    return;
+  }
+
+  const user = interaction.options.getUser('user', true);
+  const account = await guild.members.fetch(user.id).catch(() => null);
+  if (!account || user.bot) {
+    await interaction.editReply('The host has to be a person in this server.');
+    return;
+  }
+  if (hostUserId && hostUserId !== user.id) {
+    await interaction.editReply({
+      content: `<@${hostUserId}> is the host already. Run \`/pilot host off\` first to change who it is.`,
+      allowedMentions: { parse: [] },
+    });
+    return;
+  }
+  const member = await memberByUser(db, guild.id, user.id);
+  if (member?.signedUp) {
+    // Erasing a sign-up is never done by guesswork: a wrong name here must not cost a member their place.
+    await interaction.editReply({
+      content:
+        `<@${user.id}> is signed up as a member, **${member.nickname}**, and a host cannot also be a member. ` +
+        `Erase that sign-up with \`/pilot erase nickname:${member.nickname} confirm:True\`, then run this again.`,
+      allowedMentions: { parse: [] },
+    });
+    return;
+  }
+  const started = await oneAtATime(guild.id, () => startHosting(guild, db, user.id));
+  if (!started) {
+    await interaction.editReply('The host could not be set up: no nickname was free. Nothing was changed.');
+    return;
+  }
+  const done =
+    `<@${user.id}> now hosts every pod as **${started.nickname}**. They are in ${started.pods} pod(s) now, each with its own room under **Hosting**, ` +
+    'and join every new pod as it opens. Pods see an ordinary pod-mate; the host does not take one of a pod\'s places.';
+  await interaction.editReply({ content: done, allowedMentions: { parse: [] } });
+  await notifyStaff(guild, db, done);
+}
+
 export async function handlePilot(interaction: ChatInputCommandInteraction<'cached'>, db: Db): Promise<void> {
   const { guild } = interaction;
   // Discord's own limit on who sees the command can be changed per server, so it is checked here too.
@@ -271,6 +342,10 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
   // `/pilot prompts remove` and `/pilot remove` share a name, so the group is settled first.
   if (group === PROMPTS_GROUP) {
     await handlePromptList(interaction, db, subcommand);
+    return;
+  }
+  if (group === HOST_GROUP) {
+    await handleHost(interaction, db, subcommand);
     return;
   }
 
@@ -311,13 +386,19 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
 
     case 'status': {
       const totals = await counts(db, guild.id);
-      await interaction.editReply(
-        [
+      const { hostUserId } = await getGuildSettings(db, guild.id);
+      const host = hostUserId ? await memberByUser(db, guild.id, hostUserId) : undefined;
+      await interaction.editReply({
+        content: [
           `Signed up: ${totals.signedUp} · In pods: ${totals.seated} · Waiting: ${totals.waiting} · Pods: ${totals.pods}`,
+          hostUserId
+            ? `Host: <@${hostUserId}>${host?.nickname ? ` as **${host.nickname}**` : ''}, in ${(await hostSeats(db, guild.id)).length} pod(s). Not counted above.`
+            : 'Host: none',
           '',
           describeSettings(settings),
         ].join('\n'),
-      );
+        allowedMentions: { parse: [] },
+      });
       return;
     }
 
@@ -430,6 +511,7 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
       for (const member of members) {
         await resetPodRoom(guild, db, member.id, 'Your pod has been closed. You are back on the waiting list for a new one.');
       }
+      await clearHostRooms(guild, db);
       await settlePods(guild, db);
       await interaction.editReply(
         `Pod ${podNumber} is closed. Its ${members.length} member(s) are back in the waiting room and are placed again automatically.`,
@@ -445,9 +527,11 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
       }
       const seat = await openSeat(db, member.id);
       const history = await reportHistory(db, member.id);
-      const where = member.removed
-        ? 'Removed for good: not placed in a pod again'
-        : seat
+      const where = member.host
+        ? `The host, in ${(await hostSeats(db, guild.id)).length} pod(s) as an extra voice`
+        : member.removed
+          ? 'Removed for good: not placed in a pod again'
+          : seat
           ? `In ${await podLabel(db, seat.podId)}`
           : member.inactive
             ? 'In the waiting room, marked inactive'
@@ -468,6 +552,10 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
       const fromServer = interaction.options.getBoolean('from_server') ?? false;
       if (!member) {
         await interaction.editReply('Nobody in the pilot has that nickname.');
+        return;
+      }
+      if (member.host) {
+        await interaction.editReply(IS_HOST(member.nickname));
         return;
       }
       if (fromServer) {
@@ -497,7 +585,7 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
 
     case 'rename': {
       const member = await memberByNickname(db, guild.id, interaction.options.getString('nickname', true));
-      if (!member?.signedUp) {
+      if (!member?.signedUp && !member?.host) {
         await interaction.editReply('Nobody in the pilot has that nickname.');
         return;
       }
@@ -538,7 +626,7 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
       const result = await oneAtATime(guild.id, () => resetPilot(guild, db));
       const done = [
         `**The pilot has been reset.** ${result.forgotten} sign-up(s) forgotten and ${result.deleted} channel(s) deleted.`,
-        `Sign-up is open in <#${result.intakeId}>, and reports arrive in <#${result.reportsId}>. The settings and the daily prompt list were kept.`,
+        `Sign-up is open in <#${result.intakeId}>, and reports arrive in <#${result.reportsId}>. The settings, the daily prompt list and the host were kept.`,
         result.leftAlone.length > 0
           ? `Not made by the bot, so left alone: ${result.leftAlone.map((name) => `#${name}`).join(', ')}.`
           : '',
@@ -571,6 +659,10 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
       const member = await memberByNickname(db, guild.id, interaction.options.getString('nickname', true));
       if (!member) {
         await interaction.editReply('Nobody in the pilot has that nickname.');
+        return;
+      }
+      if (member.host) {
+        await interaction.editReply(IS_HOST(member.nickname));
         return;
       }
       if (!interaction.options.getBoolean('confirm', true)) {

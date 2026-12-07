@@ -292,11 +292,12 @@ export class FakeServer {
           if (!channel) throw new Error('Unknown Channel');
           return channel;
         },
-        create: async (options: { name: string; type: ChannelType; parent?: string; permissionOverwrites: unknown[] }) => {
+        create: async (options: { name: string; type: ChannelType; parent?: string; topic?: string; permissionOverwrites: unknown[] }) => {
           const channel =
             options.type === ChannelType.GuildCategory
               ? new FakeCategory(server, options.name)
               : new FakeRoom(server, options.parent ?? null, options.permissionOverwrites, options.name, options.type);
+          if (channel instanceof FakeRoom && options.topic !== undefined) channel.topic = options.topic;
           server.channels.set(channel.id, channel);
           return channel;
         },

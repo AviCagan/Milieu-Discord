@@ -321,6 +321,23 @@ const MIGRATIONS: { name: string; statements: string[] }[] = [
       `alter table pod_prompts enable row level security`,
     ],
   },
+  {
+    name: '015_host',
+    statements: [
+      // The host: one member of staff who sits in every pod under an ordinary nickname, to get
+      // people talking. Who it is is a setting, so it outlasts a reset.
+      `alter table guild_settings add column host_user_id text`,
+      `alter table members add column host boolean not null default false`,
+      // The host's seat in a pod is an extra one: it does not take a member's place. The host
+      // has a room of their own for each pod, kept on the seat, since a member has only one room.
+      `alter table seats add column host boolean not null default false`,
+      `alter table seats add column room_channel_id text`,
+      `drop index seats_one_open_per_member`,
+      `create unique index seats_one_open_per_member on seats (member_id) where left_at is null and not host`,
+      `create unique index seats_one_host_per_pod on seats (pod_id) where left_at is null and host`,
+      `create unique index seats_room on seats (room_channel_id)`,
+    ],
+  },
 ];
 
 export async function migrate(db: Db): Promise<string[]> {

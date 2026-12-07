@@ -204,7 +204,7 @@ async function reportCard(db: Db, report: Report) {
   const lines = [
     `**Report #${report.reportId}** · ${STATUS_WORDS[report.status]}${report.handledBy ? ` by <@${report.handledBy}>` : ''}`,
     podTitle(name),
-    `**${reporter?.nickname ?? 'A member'}** reported **${reported?.nickname ?? 'a member'}**.`,
+    `**${reporter?.nickname ?? 'A member'}** reported **${reported?.nickname ?? 'a member'}**${reported?.host ? ', who is the host' : ''}.`,
     ...(report.details ? [`> ${report.details.replace(/\n/g, '\n> ')}`] : []),
     report.noteId ? 'The voice note it is about is posted below.' : 'No particular message was chosen.',
     ...(outcome ? [outcome] : []),
@@ -318,6 +318,13 @@ export async function handleReportAction(interaction: ButtonInteraction<'cached'
   const reportId = Number(id);
   const { guild } = interaction;
   const reported = await memberById(db, (await getReport(db, reportId))?.reportedId ?? 0);
+  if (reported?.host && (status === 'removed' || status === 'kicked')) {
+    await interaction.reply({
+      content: `**${reported.nickname}** is the host, not a member, so nothing was changed. \`/pilot host off\` takes them out of every pod, or dismiss the report.`,
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
   if (status === 'kicked' && reported) {
     // Checked before anything is recorded, so a report is never marked as acted on when it was not.
     const problem = await kickProblem(guild, reported.userId);

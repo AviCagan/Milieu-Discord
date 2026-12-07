@@ -1,7 +1,7 @@
 import { ChannelType, type Guild } from 'discord.js';
 import type { Db } from './db/client.js';
 import { getGuildSettings, memberChannels, wipeGuild } from './db/store.js';
-import { ROOMS_CATEGORY } from './rooms.js';
+import { HOST_CATEGORY, ROOMS_CATEGORY } from './rooms.js';
 import { prepareServer, type Prepared } from './setup.js';
 import { forgetWebhook } from './webhooks.js';
 
@@ -20,14 +20,17 @@ export interface ResetResult extends Prepared {
 /**
  * Take the server back to the moment after `/pilot setup`: every member room, front desk,
  * pod and report goes, every sign-up is forgotten, and the sign-up button is ready again.
- * The settings, the staff channel and the two shared channels, with whatever staff wrote in
- * them, are kept. People stay in the server and can sign up afresh.
+ * The settings, who the host is, the staff channel and the two shared channels, with whatever
+ * staff wrote in them, are kept. People stay in the server and can sign up afresh. The host's
+ * rooms go with the pods, and they get new ones as new pods open.
  */
 export async function resetPilot(guild: Guild, db: Db): Promise<ResetResult> {
   const settings = await getGuildSettings(db, guild.id);
   const all = [...(await guild.channels.fetch()).values()].filter((channel) => channel !== null);
   const categories = new Set(
-    all.filter((channel) => channel.type === ChannelType.GuildCategory && channel.name === ROOMS_CATEGORY).map((channel) => channel.id),
+    all
+      .filter((channel) => channel.type === ChannelType.GuildCategory && (channel.name === ROOMS_CATEGORY || channel.name === HOST_CATEGORY))
+      .map((channel) => channel.id),
   );
   const recorded = new Set([...(await memberChannels(db, guild.id)), ...(settings.reportsChannelId ? [settings.reportsChannelId] : [])]);
   const kept = new Set([settings.staffChannelId, settings.intakeChannelId, settings.aboutChannelId]);

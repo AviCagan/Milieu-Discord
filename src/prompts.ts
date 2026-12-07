@@ -101,8 +101,9 @@ async function sendNextTo(guild: Guild, db: Db, podId: number, now: Date, mentio
     try {
       const room = await fetchRoom(guild, mate.roomChannelId);
       if (!room) continue;
-      // The mention is what notifies each member, in the room only they can see.
-      await room.send(mention ? pinging(mate.userId, content) : { content, allowedMentions: { parse: [] } });
+      // The mention is what notifies each member, in the room only they can see. The host, who
+      // is in every pod, sees the prompt without being notified once for each.
+      await room.send(mention && !mate.host ? pinging(mate.userId, content) : { content, allowedMentions: { parse: [] } });
       reached += 1;
     } catch (error) {
       // One room failing must not stop the prompt reaching the rest.

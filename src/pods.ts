@@ -31,6 +31,7 @@ import {
   type GenderRecipe,
   type PlannedPod,
 } from './matching.js';
+import { clearHostRooms, seatHost } from './host.js';
 import { refreshPodCards } from './podCard.js';
 import { pinging } from './notify.js';
 import { podNumbers, podTitle } from './podNames.js';
@@ -98,11 +99,19 @@ export async function openPods(guild: Guild, db: Db, settings: Settings, seed: n
   const planned = plan.pods.filter((pod) => !sameClosedPod(pod));
   const names = podNumbers(planned.length, await usedPodNames(db, guild.id), seeded(seed));
   const opened = await db.transaction((tx) => createPods(tx, guild.id, planned, names));
+  // The host, if there is one, is in each new pod from the start, so they are on its first card.
+  await seatHost(
+    guild,
+    db,
+    opened.map((pod) => pod.podId),
+  );
 
   const introduction = (await dailyPrompts(db, guild.id)).length > 0 ? INTRODUCTION_WITH_PROMPT : INTRODUCTION;
   for (const pod of opened) {
     await refreshPodCards(guild, db, pod.podId, settings.noteCapSeconds);
     for (const mate of await podRoster(db, pod.podId)) {
+      // The host's room has just told them which pod this is.
+      if (mate.host) continue;
       const room = await fetchRoom(guild, mate.roomChannelId);
       await room
         ?.send(pinging(mate.userId, introduction))
@@ -212,6 +221,7 @@ export async function combineShortPods(guild: Guild, db: Db, settings: Settings,
   for (;;) {
     const withSpace = await podsWithSpace(db, guild.id);
     for (const empty of withSpace.filter((pod) => pod.members.length === 0)) await closePod(db, guild.id, empty.podId);
+    await clearHostRooms(guild, db);
     const found = await findCombination(
       db,
       withSpace.filter((pod) => pod.members.length > 0),
@@ -233,6 +243,9 @@ export async function combineShortPods(guild: Guild, db: Db, settings: Settings,
       ),
     );
     made += 1;
+    // The host's rooms for the old pods go, and they get one for the new pod.
+    await clearHostRooms(guild, db);
+    await seatHost(guild, db, [podId]);
 
     // The old pods' cards go, and each room gets the new pod's name and card.
     for (const mate of oldRosters) {
@@ -242,6 +255,7 @@ export async function combineShortPods(guild: Guild, db: Db, settings: Settings,
     }
     await refreshPodCards(guild, db, podId, settings.noteCapSeconds);
     for (const mate of await podRoster(db, podId)) {
+      if (mate.host) continue;
       const room = await fetchRoom(guild, mate.roomChannelId);
       await room
         ?.send(pinging(mate.userId, '**Your pod has joined with another.** Say hello to your new pod-mates with a voice note.'))

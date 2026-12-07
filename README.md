@@ -32,6 +32,7 @@ Each member uses two channels, and Discord allows 500 a server, so one server ho
 - **After the first pods.** Someone waiting takes a seat that frees up in a pod they fit, and when a full pod's worth of people are waiting they become a new pod.
 - **Pods.** Voice notes are relayed between pod-mates. Typed messages, links and notes over the limit are removed, and so is anything a staff account posts in a member's room. If the bot cannot remove a message, it says so in the staff channel. At start-up and every ten minutes the bot also goes back over each room: a typed message it missed is removed, and a voice note it missed, for example while it was restarting, is passed on late. Emoji reactions are mirrored. A pinned pod card shows who is in the pod and when each last spoke.
 - **Daily prompts.** Staff keep one ordered list of prompts. A pod gets the first prompt on the list the moment it opens and the next one every 24 hours after that, so each pod works through the list at its own pace: a pod that opens a day later is a day behind. Staff can add to the list, reorder it, reword a prompt or take one off at any time. A pod always gets the first prompt in the list's current order that it has not had, so nothing is sent twice and nothing new is skipped. A pod that has had the whole list waits, staff are told, and it carries on when more are added. Pods that are combined carry on from where they had got to, without repeats.
+- **Host.** Staff can put one of the team in every pod to get people talking: `/pilot host on`. To the pod they are one more pod-mate, with a nickname and a picture like anyone's, and nothing says they are staff. They are an extra voice: a pod still has its full number of members besides them, and a freed seat still goes to someone waiting. The host has a room for each pod, named `pod-547` after it, under a **Hosting** category only they can see; what the pod says arrives there, and a voice note they record there goes to that pod under their nickname. They join every new pod as it opens, and a pod made by combining others. The host is left out of everything that measures members: the counts, the digest, the export, check-ins, nudges and inactivity. A member can mute or report them like any pod-mate; staff see on the report that it is the host, and cannot remove them through it. `/pilot host off` takes them out of every pod.
 - **Extra prompts.** Staff can also send a one-off typed or recorded prompt to every pod or to one, now or after a delay. It does not touch the daily list.
 - **Quiet members.** A member is nudged at their front desk after two and three days without a note. After five days they are moved out of the pod into a waiting room and given the `inactive` role, and their seat is offered to someone waiting. Pressing **I'm back** there lifts the role and puts them in line for a seat again.
 - **Combining pods.** When pods have lost members and nobody is waiting to fill the seats, pods whose members add up to exactly one full pod are joined into a new pod with a new name. Everyone keeps their room. Pods are not joined if the result would break the balance rule or put two people together who have a block between them.
@@ -39,7 +40,7 @@ Each member uses two channels, and Discord allows 500 a server, so one server ho
 - **Reports.** A member presses **Report a member** at their front desk, picks the pod-mate, picks which of that person's recent voice notes it is about (or none), and can add a few words. The report appears in the staff-only `reports` channel with a copy of the voice note, and the staff channel gets a pointer to it. If the person has been reported before, both say so: how many earlier reports, how many warnings, whether they have been removed from a pod, and each earlier report with how it ended. Four buttons sit under the report. **Warn** sends the member a private warning. **Remove from pod** takes them out of their pod and offers the seat to someone waiting: the first time they are placed in a different pod, never the one they left and never with the person who reported them; the second time they are not placed again. **Remove from server** removes them for good and from the Discord server. **Dismiss** closes it. The reporter is told it was reviewed. The pod is never told who reported or why; if the member is removed, their pod-mates see only that they are no longer in the pod.
 - **Mute.** Reacting to a note with 🔇 stops notes passing between the two members, and taking the reaction off lets them pass again. The pod is not told; staff are. While a mute stands, the two are never placed in the same pod again.
 - **Staff tools.** Sign-ups, blocks, moves and new or combined pods are announced in the staff channel, a digest of each pod's activity and check-ins is posted daily, and settings are changed from Discord. `/pilot export` hands staff everything recorded as two spreadsheets.
-- **Notifications.** Everything the bot posts at a member's front desk starts by @mentioning them, so Discord notifies them whatever their notification settings: warnings, check-ins, reminders, nudges and notices. So do the messages in their room when their pod opens, when they join one, and when two pods combine, and so does each daily prompt (except the first, which sits directly under the message that the pod is open). One-off prompts and pod-mates' voice notes do not mention anyone.
+- **Notifications.** Everything the bot posts at a member's front desk starts by @mentioning them, so Discord notifies them whatever their notification settings: warnings, check-ins, reminders, nudges and notices. So do the messages in their room when their pod opens, when they join one, and when two pods combine, and so does each daily prompt (except the first, which sits directly under the message that the pod is open). The host is mentioned when they join a pod, and not for each pod's daily prompt. One-off prompts and pod-mates' voice notes do not mention anyone.
 - **Privacy line.** Wherever the bot asks a member about themselves, it says: "What you share is private and is only used to improve the experience." The wording is in `src/wording.ts`.
 
 Someone removed from a pod for the second time stays in the Discord server but has no pod room, is not placed again and cannot sign up again. Someone removed from the server can come back with an invite link, but gets no rooms and cannot sign up; ban them in Discord to keep them out. `/pilot restore` takes one removal back.
@@ -81,7 +82,7 @@ Profile pictures are the images in `assets/avatars`. Discord fetches a voice not
 
 The token and the database connection string are passwords. They live only in `.env`, which git ignores.
 
-Administrators cannot join a pod. An administrator can see every channel, so they could not be anonymous in one; someone who runs the pilot and wants to take part needs a second, ordinary account.
+Administrators cannot join a pod. An administrator can see every channel, so they could not be anonymous in one; someone who runs the pilot and wants to take part needs a second, ordinary account. The one exception is the host, who is in every pod on purpose and can be an administrator.
 
 ## Deploy on Railway
 
@@ -120,6 +121,8 @@ Only administrators can use these.
 | `/pilot prompts move` | Moves the prompt at number `from` to number `to` |
 | `/pilot prompts edit` | Changes the wording of a prompt. Pods that have had it are not sent it again |
 | `/pilot prompts remove` | Takes a prompt off the list. Pods that have not had it never get it |
+| `/pilot host on` | Makes someone the host: an extra voice in every pod, under an ordinary nickname. `user` is who. They must be in the server and not signed up as a member. `/pilot status` shows who the host is |
+| `/pilot host off` | Takes the host out of every pod and deletes their rooms. Each pod sees that the nickname is no longer in it |
 | `/pilot prompt` | Sends an extra, one-off prompt to every pod, or to one by its number, outside the daily list. Type it, or record a voice note in the staff channel first and leave the text empty |
 | `/pilot digest` | Shows the activity digest now |
 | `/pilot export` | Downloads two spreadsheets: every form a member filled in, and every member with their pod, status and voice-note totals. Members appear under nicknames only |
@@ -150,7 +153,7 @@ Lowering `pods_open_at` to the number already signed up opens the first pods at 
 
 - deletes every member's two rooms, the `Pods` categories and the `reports` channel, and makes a fresh `reports` channel;
 - forgets every sign-up, pod, voice-note record, survey answer, report and block;
-- keeps the settings, the daily prompt list, the staff channel, and `rules-and-intake` and `what-is-milieu` with whatever is written in them;
+- keeps the settings, the daily prompt list, who the host is, the staff channel, and `rules-and-intake` and `what-is-milieu` with whatever is written in them;
 - leaves people in the server, where they can sign up afresh;
 - lists any channel the bot did not make, and leaves it alone.
 
@@ -194,6 +197,7 @@ The tests use an in-process Postgres, so nothing needs installing. To run them a
 | `src/waiting.ts` | The waiting room's live count and the "I'm back" button |
 | `src/prompts.ts` | Sending prompts: the daily one each pod is due, and one-off prompts |
 | `src/promptList.ts` | The daily prompt list as staff see and change it |
+| `src/host.ts` | The host: seating one of the team in every pod, and their room for each |
 | `src/signUpNudge.ts` | The one reminder to people who joined but did not finish signing up |
 | `src/habit.ts` | Nudges, and moving a member who stays quiet to a waiting room |
 | `src/roles.ts` | The inactive role |

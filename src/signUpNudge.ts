@@ -33,7 +33,7 @@ export function signUpNudge(serverName: string, intakeChannelId: string, answere
  */
 export async function nudgeUnfinishedSignUps(guild: Guild, db: Db, now: Date): Promise<{ sent: number; unreachable: number }> {
   const tally = { sent: 0, unreachable: 0 };
-  const { intakeChannelId } = await getGuildSettings(db, guild.id);
+  const { intakeChannelId, hostUserId } = await getGuildSettings(db, guild.id);
   // If the member list cannot be fetched, or there is nowhere to send people, nobody is messaged.
   const everyone = intakeChannelId ? await guild.members.fetch().catch(() => null) : null;
   if (!intakeChannelId || !everyone) return tally;
@@ -41,7 +41,8 @@ export async function nudgeUnfinishedSignUps(guild: Guild, db: Db, now: Date): P
   const progress = await signUpProgress(db, guild.id);
   const already = await nudgedToSignUp(db, guild.id);
   const due = [...everyone.values()]
-    .filter((person) => canTakePart(person) && !already.has(person.id))
+    // The host is one of the team, and has nothing to sign up for.
+    .filter((person) => canTakePart(person) && !already.has(person.id) && person.id !== hostUserId)
     .filter((person) => !progress.get(person.id)?.signedUp && !progress.get(person.id)?.removed)
     .filter((person) => person.joinedTimestamp !== null && now.getTime() - person.joinedTimestamp >= NUDGE_AFTER_HOURS * 3_600_000)
     // Whoever has waited longest goes first.

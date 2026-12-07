@@ -115,6 +115,7 @@ const mate = (memberId: number, nickname: string, lastNoteAt: Date | null): PodM
   waitingMessageId: null,
   cardMessageId: null,
   lastNoteAt,
+  host: false,
 });
 
 test('the pod card names everyone, marks the viewer and shows when each last spoke', () => {

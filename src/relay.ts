@@ -11,6 +11,8 @@ import type { Db } from './db/client.js';
 import {
   blockedWith,
   getGuildSettings,
+  hostSeatByRoom,
+  hostSeats,
   memberByRoom,
   noteSender,
   openSeat,
@@ -95,7 +97,9 @@ export async function handleRoomMessage(message: Message, db: Db): Promise<void>
 }
 
 async function handleMemberRoomMessage(message: Message<true>, db: Db): Promise<void> {
-  const member = await memberByRoom(db, message.channelId);
+  // The host has a room for each pod they sit in. It works as a member's room does.
+  const hosting = await hostSeatByRoom(db, message.channelId);
+  const member = hosting?.member ?? (await memberByRoom(db, message.channelId));
   if (!member) return;
   // Staff can see every room. Whatever anyone but the room's own member posts is taken out,
   // voice notes included, so the room only ever holds its pod's voices.
@@ -114,7 +118,7 @@ async function handleMemberRoomMessage(message: Message<true>, db: Db): Promise<
   // Discord can deliver a message late, after the catch-up pass has dealt with it. A note is passed on once.
   if (await noteSender(db, message.id)) return;
 
-  const seat = await openSeat(db, member.id);
+  const seat = hosting ?? (await openSeat(db, member.id));
   if (!seat || member.nickname === null || member.avatar === null) {
     await remove(message, db);
     await notice(
@@ -200,8 +204,12 @@ async function handleMemberRoomMessage(message: Message<true>, db: Db): Promise<
  * Each message is tried once; one that fails again is left for staff to see.
  */
 export async function catchUpRooms(guild: Guild, db: Db, now: Date): Promise<void> {
-  for (const member of await signedUpMembers(db, guild.id)) {
-    const room = await fetchRoom(guild, member.roomChannelId);
+  const roomIds = [
+    ...(await signedUpMembers(db, guild.id)).map((member) => member.roomChannelId),
+    ...(await hostSeats(db, guild.id)).map((seat) => seat.roomChannelId),
+  ];
+  for (const roomId of roomIds) {
+    const room = await fetchRoom(guild, roomId);
     const recent = await room?.messages.fetch({ limit: CATCH_UP_MESSAGES }).catch(() => null);
     if (!recent) continue;
     // Oldest first, so notes are passed on in the order they were recorded.

@@ -7,6 +7,7 @@ import {
   ensureMember,
   eraseMember,
   getGuildSettings,
+  hostSeats,
   markLeft,
   memberById,
   memberByUser,
@@ -22,12 +23,14 @@ import {
   type Member,
 } from './db/store.js';
 import { deskMenu } from './desk.js';
+import { stopHosting, syncHost } from './host.js';
 import { cleanNickname } from './nicknames.js';
 import { tellAtDesk } from './notify.js';
 import { refreshPodCards } from './podCard.js';
-import { settlePods } from './placement.js';
+import { oneAtATime, settlePods } from './placement.js';
 import { setInactiveRoleFor } from './roles.js';
 import { POD_ROOM_NAME, WAITING_ROOM_NAME, createDesk, createPodRoom, deleteRoom, fetchRoom } from './rooms.js';
+import { notifyStaff } from './staff.js';
 import { refreshWaitingRooms } from './waiting.js';
 import { forgetWebhook } from './webhooks.js';
 
@@ -98,6 +101,13 @@ export async function syncRooms(guild: Guild, db: Db): Promise<number> {
     }
     if (await ensureRooms(guild, db, member)) restored += 1;
   }
+  // The host: gone if they left while the bot was offline, and otherwise a seat and a room in every open pod.
+  const { hostUserId } = await getGuildSettings(db, guild.id);
+  if (hostUserId && present && !present.has(hostUserId) && (await hasLeft(guild, hostUserId))) {
+    await handleLeave(guild, hostUserId, db);
+  } else {
+    await oneAtATime(guild.id, () => syncHost(guild, db));
+  }
   await refreshWaitingRooms(guild, db);
   return restored;
 }
@@ -136,6 +146,13 @@ export async function resetPodRoom(guild: Guild, db: Db, memberId: number, note:
 export async function handleLeave(guild: Guild, userId: string, db: Db): Promise<void> {
   const member = await memberByUser(db, guild.id, userId);
   if (!member) return;
+  if (member.host) {
+    // The host has no seat or rooms of a member's kind. They go from every pod at once.
+    const stopped = await oneAtATime(guild.id, () => stopHosting(guild, db));
+    await markLeft(db, member.id);
+    if (stopped) await notifyStaff(guild, db, `The host, **${stopped.nickname}**, left the server, so they are out of ${stopped.pods} pod(s). There is no host now.`);
+    return;
+  }
   const podId = await endSeat(db, member.id, 'left the server');
   await markLeft(db, member.id);
   for (const channelId of [member.roomChannelId, member.deskChannelId]) {
@@ -339,12 +356,11 @@ export async function renameMember(
   }
 
   const seat = await openSeat(db, member.id);
-  if (seat) {
-    const { settings } = await getGuildSettings(db, guild.id);
-    await refreshPodCards(guild, db, seat.podId, settings.noteCapSeconds);
-  } else {
-    await refreshWaitingRooms(guild, db);
-  }
+  // The host's new name goes on the card of every pod they sit in.
+  const podIds = member.host ? (await hostSeats(db, guild.id)).map((hosted) => hosted.podId) : seat ? [seat.podId] : [];
+  const { settings } = await getGuildSettings(db, guild.id);
+  for (const podId of podIds) await refreshPodCards(guild, db, podId, settings.noteCapSeconds);
+  if (podIds.length === 0) await refreshWaitingRooms(guild, db);
   await tellAtDesk(
     guild,
     db,

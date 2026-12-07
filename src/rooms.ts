@@ -74,6 +74,31 @@ export function createPodRoom(guild: Guild, userId: string, name: string): Promi
   });
 }
 
+/** The category that holds the host's rooms, one for each pod. */
+export const HOST_CATEGORY = 'Hosting';
+/** The host is in many pods at once, so each of their rooms is named after its pod. */
+export const hostRoomName = (podName: string) => `pod-${podName}`;
+
+/**
+ * The host's room for one pod: they hear the pod there and record their own voice notes for it.
+ * Only they and the bot can see it, and the rules are a member's: voice notes only.
+ */
+export function createHostRoom(guild: Guild, userId: string, podName: string, topic: string): Promise<TextChannel> {
+  return inTurn(guild.id, async () => {
+    const category = await categoryWithSpace(guild, HOST_CATEGORY, 1);
+    return guild.channels.create({
+      name: hostRoomName(podName),
+      topic,
+      type: ChannelType.GuildText,
+      parent: category.id,
+      permissionOverwrites: [
+        ...hiddenExceptBot(guild),
+        { id: userId, type: OverwriteType.Member, allow: [...MEMBER_ALLOW], deny: [...MEMBER_DENY] },
+      ],
+    });
+  });
+}
+
 /** A member's front desk: just them and the bot, used through buttons, so they cannot type in it. */
 export function createDesk(guild: Guild, userId: string): Promise<TextChannel> {
   return inTurn(guild.id, async () => {

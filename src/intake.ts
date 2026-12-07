@@ -142,6 +142,11 @@ const STAFF_CANNOT_JOIN = {
   flags: MessageFlags.Ephemeral,
 } as const;
 
+const HOST_CANNOT_JOIN = {
+  content: 'You are hosting the pods here, so there is nothing for you to sign up for. Your rooms are under **Hosting**.',
+  flags: MessageFlags.Ephemeral,
+} as const;
+
 // Names are handed out to one person at a time in each server, so two people signing up
 // together are never shown the same one.
 const offering = serialQueue();
@@ -246,9 +251,9 @@ async function showPictures(send: (message: ReturnType<typeof pictureChoice>) =>
   }
 }
 
-/** Whether this person has answered the form and not yet finished signing up. */
+/** Whether this person has answered the form and not yet finished signing up. The host never signs up. */
 const isSigningUp = (member: Member | undefined): member is Member =>
-  member !== undefined && !member.signedUp && !member.removed && member.gender !== null;
+  member !== undefined && !member.signedUp && !member.removed && !member.host && member.gender !== null;
 
 /** Whether they have also chosen a picture, and are now choosing a nickname. */
 const isChoosingNickname = (member: Member | undefined): member is Member => isSigningUp(member) && member.nicknameOffers.length > 0;
@@ -260,6 +265,10 @@ export async function handleIntakeStart(interaction: ButtonInteraction<'cached'>
     return;
   }
   const member = await memberByUser(db, interaction.guildId, interaction.user.id);
+  if (member?.host) {
+    await interaction.reply(HOST_CANNOT_JOIN);
+    return;
+  }
   if (member?.removed) {
     await interaction.reply({ content: 'Staff removed you from the pilot, so you cannot sign up again.', flags: MessageFlags.Ephemeral });
     return;
@@ -317,6 +326,11 @@ export async function handleIntakeForm(interaction: ModalSubmitInteraction<'cach
   const record = await ensureMember(db, guild.id, interaction.user.id);
   if (record.removed) {
     await interaction.editReply('Staff removed you from the pilot, so you cannot sign up again.');
+    return;
+  }
+  // Made the host while the form was open.
+  if (record.host) {
+    await interaction.editReply(HOST_CANNOT_JOIN.content);
     return;
   }
   if (record.signedUp) {
