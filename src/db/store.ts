@@ -405,23 +405,34 @@ export async function memberByNickname(db: Db, guildId: string, nickname: string
 export interface CreatedPod {
   podId: number;
   name: string;
+  /** How many seats the pod has. It can open with fewer members than this, and fill later. */
+  size: number;
   genderRecipe: GenderRecipe;
   ageRecipe: AgeRecipe;
   memberIds: number[];
 }
 
 /**
- * Save the matcher's plan, giving each pod the name at the same position in `names`.
+ * Save the matcher's plan, giving each pod the name at the same position in `names`. Each pod
+ * has `podSize` seats; one planned with fewer members opens with seats free and fills later.
  * Call inside a transaction so a half-made pod never exists.
  */
-export async function createPods(tx: Db, guildId: string, planned: PlannedPod[], names: string[]): Promise<CreatedPod[]> {
+export async function createPods(
+  tx: Db,
+  guildId: string,
+  planned: PlannedPod[],
+  names: string[],
+  podSize: number,
+): Promise<CreatedPod[]> {
   const created: CreatedPod[] = [];
   for (const [index, pod] of planned.entries()) {
     const name = names[index];
     if (!name) throw new Error('A pod was planned without a name.');
+    const size = Math.max(podSize, pod.members.length);
     const [row] = await tx.query<{ id: number }>(
-      'insert into pods (guild_id, gender_recipe, age_recipe, size, name) values ($1, $2, $3, $4, $5) returning id',
-      [guildId, pod.genderRecipe, pod.ageRecipe, pod.members.length, name],
+      `insert into pods (guild_id, gender_recipe, age_recipe, size, name, filled_at)
+       values ($1, $2, $3, $4, $5, case when $6 then now() end) returning id`,
+      [guildId, pod.genderRecipe, pod.ageRecipe, size, name, pod.members.length >= size],
     );
     if (!row) throw new Error('Could not create a pod.');
     for (const member of pod.members) {
@@ -430,6 +441,7 @@ export async function createPods(tx: Db, guildId: string, planned: PlannedPod[],
     created.push({
       podId: row.id,
       name,
+      size,
       genderRecipe: pod.genderRecipe,
       ageRecipe: pod.ageRecipe,
       memberIds: pod.members.map((member) => member.id),
@@ -598,6 +610,10 @@ export interface PodActivity {
   genderRecipe: GenderRecipe;
   ageRecipe: AgeRecipe;
   seated: number;
+  /** How many seats the pod has. */
+  size: number;
+  /** Opened with seats free, and not every seat has been taken yet. */
+  filling: boolean;
   notesLastDay: number;
   secondsLastDay: number;
   activeLastDay: number;
@@ -625,6 +641,8 @@ export async function podActivity(db: Db, guildId: string, now: Date): Promise<P
     gender_recipe: GenderRecipe;
     age_recipe: AgeRecipe;
     seated: number;
+    size: number;
+    filling: boolean;
     notes_1d: number;
     seconds_1d: number;
     active_1d: number;
@@ -632,7 +650,7 @@ export async function podActivity(db: Db, guildId: string, now: Date): Promise<P
     active_7d: number;
     last_note_at: Date | string | null;
   }>(
-    `select p.id, p.name, p.gender_recipe, p.age_recipe,
+    `select p.id, p.name, p.gender_recipe, p.age_recipe, p.size, p.filled_at is null as filling,
        (select count(*)::int from seats s where s.pod_id = p.id and s.left_at is null and not s.host) as seated,
        (select count(*)::int from ${memberNotes} where n.pod_id = p.id and n.sent_at > $2) as notes_1d,
        (select coalesce(sum(n.seconds), 0)::float8 from ${memberNotes} where n.pod_id = p.id and n.sent_at > $2) as seconds_1d,
@@ -649,6 +667,8 @@ export async function podActivity(db: Db, guildId: string, now: Date): Promise<P
     genderRecipe: row.gender_recipe,
     ageRecipe: row.age_recipe,
     seated: row.seated,
+    size: row.size,
+    filling: row.filling,
     notesLastDay: row.notes_1d,
     secondsLastDay: Number(row.seconds_1d),
     activeLastDay: row.active_1d,
@@ -666,6 +686,8 @@ export interface PodWithSpace {
   ageRecipe: AgeRecipe;
   /** Seats still to fill. */
   free: number;
+  /** Opened with seats free and never yet full, as opposed to a pod that was full and has lost members. */
+  filling: boolean;
   /** Who is seated now, as the matcher sees them. */
   members: { id: number; gender: Gender; ageBand: number; interests: string[] }[];
   /** People staff removed from this pod, who are not to be seated in it again. */
@@ -674,8 +696,8 @@ export interface PodWithSpace {
 
 /** Open pods that have fewer members than seats, oldest pod first. The host's extra seat is not counted. */
 export async function podsWithSpace(db: Db, guildId: string): Promise<PodWithSpace[]> {
-  const pods = await db.query<{ id: number; gender_recipe: GenderRecipe; age_recipe: AgeRecipe; size: number }>(
-    `select p.id, p.gender_recipe, p.age_recipe, p.size from pods p
+  const pods = await db.query<{ id: number; gender_recipe: GenderRecipe; age_recipe: AgeRecipe; size: number; filling: boolean }>(
+    `select p.id, p.gender_recipe, p.age_recipe, p.size, p.filled_at is null as filling from pods p
      where p.guild_id = $1 and p.closed_at is null
        and (select count(*) from seats s where s.pod_id = p.id and s.left_at is null and not s.host) < p.size
      order by p.id`,
@@ -704,6 +726,7 @@ export async function podsWithSpace(db: Db, guildId: string): Promise<PodWithSpa
       genderRecipe: pod.gender_recipe,
       ageRecipe: pod.age_recipe,
       free: pod.size - members.length,
+      filling: pod.filling,
       members,
       removed: removed.map((row) => row.member_id),
     });
@@ -713,6 +736,13 @@ export async function podsWithSpace(db: Db, guildId: string): Promise<PodWithSpa
 
 export async function seatMember(db: Db, podId: number, memberId: number): Promise<void> {
   await db.query('insert into seats (pod_id, member_id) values ($1, $2)', [podId, memberId]);
+  // A pod that opened with seats free is done filling the first time every seat is taken.
+  await db.query(
+    `update pods p set filled_at = now()
+     where p.id = $1 and p.filled_at is null
+       and (select count(*) from seats s where s.pod_id = p.id and s.left_at is null and not s.host) >= p.size`,
+    [podId],
+  );
 }
 
 // ---- The host ----
@@ -1575,7 +1605,7 @@ export async function combinePods(
   await tx.query(`update seats set left_at = now(), left_reason = 'pods combined' where pod_id in (${list}) and left_at is null`);
   await tx.query(`update pods set closed_at = now() where id in (${list})`);
   const [row] = await tx.query<{ id: number }>(
-    'insert into pods (guild_id, gender_recipe, age_recipe, size, name) values ($1, $2, $3, $4, $5) returning id',
+    'insert into pods (guild_id, gender_recipe, age_recipe, size, name, filled_at) values ($1, $2, $3, $4, $5, now()) returning id',
     [guildId, pod.genderRecipe, pod.ageRecipe, pod.size, pod.name],
   );
   if (!row) throw new Error('Could not create the combined pod.');

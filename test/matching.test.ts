@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { bondKey, matchPods, mixedCountsOk, pickReplacement, type Candidate, type PlannedPod } from '../src/matching.js';
+import { bondKey, matchPods, matchStarter, mixedCountsOk, pickReplacement, type Candidate, type PlannedPod } from '../src/matching.js';
 import type { Gender } from '../src/settings.js';
 
 const INTERESTS = ['Music', 'Books', 'Gaming', 'Sports', 'Travel', 'Pets', 'Tech', 'Outdoors'];
@@ -221,4 +221,63 @@ test('a mixed pod that has lost all its women can take two back, but not one alo
   assert.equal(pickReplacement(pod, twoWomen, new Set(), new Set(), 0), null, 'not into the last seat');
   assert.equal(pickReplacement(pod, [person(10, 'woman')], new Set(), new Set(), 2), null, 'not if nobody can follow her');
   assert.equal(pickReplacement(pod, [person(10, 'woman'), person(12, 'man')], new Set(), new Set(), 2), null);
+});
+
+// ---- Starting a pod with fewer people than it has seats ----
+
+const flip = (value: number) => () => value;
+const ids = (pod: PlannedPod | null) => pod?.members.map((member) => member.id) ?? null;
+
+test('two people of one gender start a pod, and one person alone does not', () => {
+  const women = crowd({ woman: 2 });
+  const pod = matchStarter(women, 6, 2, flip(0.2));
+  assert.deepEqual([pod?.genderRecipe, ids(pod)], ['women', [1, 2]]);
+  assert.equal(matchStarter(crowd({ woman: 1 }), 6, 2, flip(0.2)), null);
+  assert.equal(matchStarter([], 6, 2, flip(0.2)), null);
+  // Chance decides whether the pod aims for a narrow age range.
+  assert.deepEqual([matchStarter(women, 6, 2, flip(0.2))?.ageRecipe, matchStarter(women, 6, 2, flip(0.8))?.ageRecipe], ['narrow', 'any']);
+});
+
+test('one man and one woman are not started as a pair', () => {
+  assert.equal(matchStarter(crowd({ man: 1, woman: 1 }), 6, 2, flip(0.2)), null);
+  // A third person of either gender makes two who can start, and the odd one out keeps waiting.
+  const pod = matchStarter(crowd({ man: 2, woman: 1 }), 6, 2, flip(0.2));
+  assert.deepEqual([pod?.genderRecipe, pod && tally(pod)], ['men', { men: 2, women: 0, other: 0 }]);
+});
+
+test('a balanced mix starts a mixed pod, and whichever group seats more people is the one started', () => {
+  const mixed = matchStarter(crowd({ man: 2, woman: 2 }), 6, 2, flip(0.2));
+  assert.deepEqual([mixed?.genderRecipe, mixed && tally(mixed)], ['mixed', { men: 2, women: 2, other: 0 }]);
+
+  // Three men and a woman: she would be the only woman, so the men start without her.
+  const men = matchStarter(crowd({ man: 3, woman: 1 }), 6, 2, flip(0.2));
+  assert.deepEqual([men?.genderRecipe, men && tally(men)], ['men', { men: 3, women: 0, other: 0 }]);
+
+  const three = matchStarter(crowd({ man: 1, woman: 1, other: 1 }), 6, 2, flip(0.2));
+  assert.deepEqual([three?.genderRecipe, three?.members.length], ['mixed', 3]);
+
+  for (const spec of [{ man: 4, woman: 1 }, { man: 3, woman: 2 }, { woman: 5 }, { man: 2, woman: 2, other: 1 }, { man: 1, woman: 4 }]) {
+    const pod = matchStarter(crowd(spec), 6, 2, flip(0.4));
+    assert.ok(pod && pod.members.length >= 2 && pod.members.length <= 6);
+    const { men: m, women: w, other: o } = tally(pod);
+    assert.ok(pod.genderRecipe === 'mixed' ? mixedCountsOk(m, w, o) : [m, w, o].filter((count) => count > 0).length === 1, JSON.stringify(spec));
+    assert.ok(!(m === 1 && w === 1 && o === 0));
+  }
+});
+
+test('a pod is never started with more people than it has seats, or fewer than the starting number', () => {
+  assert.equal(matchStarter(crowd({ woman: 8 }), 6, 2, flip(0.2))?.members.length, 6);
+  assert.equal(matchStarter(crowd({ woman: 2 }), 6, 3, flip(0.2)), null);
+  assert.equal(matchStarter(crowd({ woman: 3 }), 6, 3, flip(0.2))?.members.length, 3);
+});
+
+test('two people with a block between them do not start a pod together', () => {
+  const women = crowd({ woman: 3 });
+  assert.equal(matchStarter(women.slice(0, 2), 6, 2, flip(0.2), new Set([bondKey(1, 2)])), null);
+  // The earliest sign-up keeps their place, and the person they blocked waits.
+  assert.deepEqual(ids(matchStarter(women, 6, 2, flip(0.2), new Set([bondKey(1, 2)]))), [1, 3]);
+  // A block can leave a mix short: two men and two women where one pair cannot sit together.
+  const four = crowd({ man: 2, woman: 2 });
+  const pod = matchStarter(four, 6, 2, flip(0.2), new Set([bondKey(1, 2)]));
+  assert.ok(pod && !(ids(pod)?.includes(1) && ids(pod)?.includes(2)));
 });

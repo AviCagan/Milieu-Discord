@@ -213,7 +213,7 @@ const reportCount = async () => (await db.query('select id from member_reports')
 
 before(async () => {
   db = await testDb();
-  stage = await setUp(server, db, { podSize: 3, podsOpenAt: 3 });
+  stage = await setUp(server, db, { podSize: 3, podsOpenAt: 3, podStartsAt: 3 });
   for (const userId of [...Object.keys(NAMES), 'y']) server.join(userId);
   server.join('admin', { admin: true });
   // With a launch number of three, the third sign-up opens the first pod.

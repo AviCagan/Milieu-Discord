@@ -25,6 +25,7 @@ import {
   bondKey,
   combinedRecipe,
   matchPods,
+  matchStarter,
   pickReplacement,
   type Bonds,
   type Candidate,
@@ -66,15 +67,21 @@ const INTRODUCTION = '**Your pod is open.** Say hello with a voice note: who are
 // When staff have a daily prompt list, the first prompt follows this message.
 const INTRODUCTION_WITH_PROMPT =
   '**Your pod is open.** Say hello with a voice note, then answer today’s prompt, just below. A new prompt arrives here every day.';
+// Added for a pod that opens with seats still free.
+const STILL_FILLING = ' Your pod is still filling, so more people will join as they sign up.';
 
 /**
- * Match the people who are waiting into pods and open them. The first pods need the
- * launch number of people waiting; once the pilot has launched, one pod's worth is enough.
+ * Match the people who are waiting into pods and open them. The first pods need the launch
+ * number of people waiting. Full pods are formed first. Whoever is left over then starts a
+ * pod of their own, if there are enough of them who can sit together: it opens with seats
+ * free and fills as more people sign up, so nobody waits for a whole pod's worth of people.
  */
 export async function openPods(guild: Guild, db: Db, settings: Settings, seed: number): Promise<OpenPodsResult> {
   const waiting = await waitingMembers(db, guild.id);
   const first = !(await hasLaunched(db, guild.id));
-  const needed = first ? settings.podsOpenAt : settings.podSize;
+  // A pod never starts with more people than it has seats for.
+  const startsAt = Math.min(settings.podStartsAt, settings.podSize);
+  const needed = first ? settings.podsOpenAt : startsAt;
   if (waiting.length < needed) return { opened: [], waiting: waiting.length, needed, first };
 
   const candidates = waiting.flatMap((member) => toCandidate(member) ?? []);
@@ -83,7 +90,7 @@ export async function openPods(guild: Guild, db: Db, settings: Settings, seed: n
   // When staff close a pod, its members are not simply put back together: a new pod needs at
   // least one person from outside it.
   const closedFrom = await lastClosedPods(db, guild.id);
-  const sameClosedPod = (pod: PlannedPod) => {
+  const sameClosedPod = (pod: { members: Candidate[] }) => {
     const from = closedFrom.get(pod.members[0]?.id ?? 0);
     return from !== undefined && pod.members.every((member) => closedFrom.get(member.id) === from);
   };
@@ -97,8 +104,31 @@ export async function openPods(guild: Guild, db: Db, settings: Settings, seed: n
     plan = matchPods(order, settings.podSize, seed, bonds, blocks);
   }
   const planned = plan.pods.filter((pod) => !sameClosedPod(pod));
+
+  // Whoever is left starts a pod that fills as people sign up, for as long as some of them can sit together.
+  const random = seeded(seed);
+  const placed = new Set(planned.flatMap((pod) => pod.members.map((member) => member.id)));
+  const startFrom = (left: Candidate[]): PlannedPod | null => {
+    let line = left;
+    for (let attempt = 0; attempt <= settings.podSize; attempt += 1) {
+      const starter = matchStarter(line, settings.podSize, startsAt, random, blocks);
+      if (!starter || !sameClosedPod(starter)) return starter;
+      // The members of a closed pod are not simply put back together here either: one of them
+      // goes to the back of the line, so that someone from outside can take that seat.
+      const mover = starter.members.at(-1) as Candidate;
+      line = [...line.filter((candidate) => candidate.id !== mover.id), mover];
+    }
+    return null;
+  };
+  for (;;) {
+    const starter = startFrom(candidates.filter((candidate) => !placed.has(candidate.id)));
+    if (!starter) break;
+    planned.push(starter);
+    for (const member of starter.members) placed.add(member.id);
+  }
+
   const names = podNumbers(planned.length, await usedPodNames(db, guild.id), seeded(seed));
-  const opened = await db.transaction((tx) => createPods(tx, guild.id, planned, names));
+  const opened = await db.transaction((tx) => createPods(tx, guild.id, planned, names, settings.podSize));
   // The host, if there is one, is in each new pod from the start, so they are on its first card.
   await seatHost(
     guild,
@@ -109,12 +139,13 @@ export async function openPods(guild: Guild, db: Db, settings: Settings, seed: n
   const introduction = (await dailyPrompts(db, guild.id)).length > 0 ? INTRODUCTION_WITH_PROMPT : INTRODUCTION;
   for (const pod of opened) {
     await refreshPodCards(guild, db, pod.podId, settings.noteCapSeconds);
+    const words = pod.memberIds.length < pod.size ? introduction + STILL_FILLING : introduction;
     for (const mate of await podRoster(db, pod.podId)) {
       // The host's room has just told them which pod this is.
       if (mate.host) continue;
       const room = await fetchRoom(guild, mate.roomChannelId);
       await room
-        ?.send(pinging(mate.userId, introduction))
+        ?.send(pinging(mate.userId, words))
         .catch((error) => console.error(`Pod ${pod.podId}: could not post the introduction:`, error));
     }
   }
@@ -133,7 +164,11 @@ export async function openPods(guild: Guild, db: Db, settings: Settings, seed: n
 /** A short line per new pod for the staff channel. */
 export function describeOpened(pods: CreatedPod[]): string {
   return pods
-    .map((pod) => `${podTitle(pod.name)}: ${RECIPE_LABELS[pod.genderRecipe]}, ${pod.ageRecipe} age, ${pod.memberIds.length} members`)
+    .map((pod) => {
+      const members =
+        pod.memberIds.length < pod.size ? `${pod.memberIds.length} of ${pod.size} members, still filling` : `${pod.memberIds.length} members`;
+      return `${podTitle(pod.name)}: ${RECIPE_LABELS[pod.genderRecipe]}, ${pod.ageRecipe} age, ${members}`;
+    })
     .join('\n');
 }
 
@@ -180,7 +215,10 @@ export async function fillOpenSeats(guild: Guild, db: Db, settings: Settings): P
   return filled;
 }
 
-/** Pods that have shrunk and together make exactly one full pod that the rules allow. */
+/**
+ * Pods that have shrunk and together make exactly one full pod that the rules allow. A pod
+ * that opened with seats free and has not filled yet is not one of them: it fills from sign-ups.
+ */
 async function findCombination(
   db: Db,
   short: PodWithSpace[],
@@ -224,7 +262,7 @@ export async function combineShortPods(guild: Guild, db: Db, settings: Settings,
     await clearHostRooms(guild, db);
     const found = await findCombination(
       db,
-      withSpace.filter((pod) => pod.members.length > 0),
+      withSpace.filter((pod) => pod.members.length > 0 && !pod.filling),
       settings.podSize,
     );
     if (!found) return made;

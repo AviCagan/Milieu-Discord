@@ -32,7 +32,7 @@ const PEOPLE = [
 
 before(async () => {
   db = await testDb();
-  stage = await setUp(server, db, { podSize: 3, podsOpenAt: 6 });
+  stage = await setUp(server, db, { podSize: 3, podsOpenAt: 6, podStartsAt: 3 });
   server.join('admin', { admin: true });
   server.join('helper-bot', { bot: true });
   for (const person of PEOPLE) server.join(person.userId);

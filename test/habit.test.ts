@@ -84,7 +84,7 @@ async function back(userId: string): Promise<string> {
 
 before(async () => {
   db = await testDb();
-  stage = await setUp(server, db, { podSize: 3, podsOpenAt: 3 });
+  stage = await setUp(server, db, { podSize: 3, podsOpenAt: 3, podStartsAt: 3 });
   for (const userId of Object.keys(NAMES)) server.join(userId);
   // With a launch number of three, the third sign-up opens the first pod.
   for (const userId of ['a', 'b', 'c']) await join(userId);

@@ -22,7 +22,7 @@ const guild = server.guild;
 
 before(async () => {
   db = await testDb();
-  stage = await setUp(server, db, { podSize: 3, podsOpenAt: 3 });
+  stage = await setUp(server, db, { podSize: 3, podsOpenAt: 3, podStartsAt: 3 });
   // A setting staff changed, which must survive the reset. The sign-up helper picks Music and Books.
   await saveSettings(db, server.id, { interests: ['Music', 'Books', 'Chess'] });
   for (const userId of ['a', 'b', 'c', 'd']) server.join(userId);

@@ -311,6 +311,89 @@ export function matchPods(
 }
 
 /**
+ * Whether these counts can start a mixed pod that still has seats to fill: balanced, as any
+ * mixed pod must be, and more than one man with one woman, who would be a pair and not a pod.
+ */
+function mixedStartOk(men: number, women: number, other: number): boolean {
+  return mixedCountsOk(men, women, other) && !(men === 1 && women === 1 && other === 0);
+}
+
+/** Take up to `wanted` people from `pool`, earliest first, leaving out anyone with a block against someone already chosen. */
+function takeUnblocked(pool: Candidate[], wanted: number, chosen: Candidate[], blocks: Bonds): number {
+  let taken = 0;
+  for (const candidate of pool) {
+    if (taken === wanted) break;
+    if (chosen.some((member) => blocks.has(bondKey(member.id, candidate.id)))) continue;
+    chosen.push(candidate);
+    taken += 1;
+  }
+  return taken;
+}
+
+/**
+ * Start a pod with whoever is waiting, when they are too few, or the wrong mix, for a full
+ * one. The pod opens with seats free and fills as more people sign up.
+ *
+ * - `waiting` must be in sign-up order. At least `startsAt` of them must be able to sit together.
+ * - The group is either everyone of one gender, which makes a single-gender pod, or a balanced
+ *   mix, which makes a mixed one. Whichever seats more people is chosen; chance settles a tie.
+ * - Nobody is seated with someone they have a block with.
+ *
+ * Returns the pod to open, or null if nobody can be seated together yet.
+ */
+export function matchStarter(
+  waiting: Candidate[],
+  podSize: number,
+  startsAt: number,
+  random: () => number,
+  blocks: Bonds = NO_BONDS,
+): PlannedPod | null {
+  const byGender: Record<Gender, Candidate[]> = {
+    man: waiting.filter((candidate) => candidate.gender === 'man'),
+    woman: waiting.filter((candidate) => candidate.gender === 'woman'),
+    other: waiting.filter((candidate) => candidate.gender === 'other'),
+  };
+  const options: { genderRecipe: GenderRecipe; members: Candidate[] }[] = [];
+
+  for (const gender of Object.keys(byGender) as Gender[]) {
+    const members: Candidate[] = [];
+    takeUnblocked(byGender[gender], podSize, members, blocks);
+    options.push({ genderRecipe: SINGLE_RECIPE[gender], members });
+  }
+
+  // Every balanced mix the people waiting allow, the largest and most even first.
+  const mixes: [number, number, number][] = [];
+  for (let men = 0; men <= Math.min(byGender.man.length, podSize); men += 1) {
+    for (let women = 0; men + women <= podSize && women <= byGender.woman.length; women += 1) {
+      for (let other = 0; men + women + other <= podSize && other <= byGender.other.length; other += 1) {
+        if (mixedStartOk(men, women, other)) mixes.push([men, women, other]);
+      }
+    }
+  }
+  mixes.sort((a, b) => b[0] + b[1] + b[2] - (a[0] + a[1] + a[2]) || Math.abs(a[0] - a[1]) - Math.abs(b[0] - b[1]));
+  for (const [men, women, other] of mixes) {
+    const members: Candidate[] = [];
+    const seated =
+      takeUnblocked(byGender.man, men, members, blocks) === men &&
+      takeUnblocked(byGender.woman, women, members, blocks) === women &&
+      takeUnblocked(byGender.other, other, members, blocks) === other;
+    // A block can leave a mix short. The next one down is tried instead.
+    if (!seated) continue;
+    options.push({ genderRecipe: 'mixed', members });
+    break;
+  }
+
+  const possible = options.filter((option) => option.members.length >= Math.max(startsAt, 2));
+  const most = Math.max(0, ...possible.map((option) => option.members.length));
+  const best = shuffle(
+    possible.filter((option) => option.members.length === most),
+    random,
+  )[0];
+  if (!best) return null;
+  return { genderRecipe: best.genderRecipe, ageRecipe: random() < 0.5 ? 'narrow' : 'any', members: best.members };
+}
+
+/**
  * Whether a mixed pod of these members is balanced, or can still be made so with up to
  * `seats` more people drawn from `pool`.
  */

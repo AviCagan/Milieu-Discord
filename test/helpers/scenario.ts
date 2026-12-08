@@ -35,7 +35,11 @@ export interface Stage {
 }
 
 /** Do what `/pilot setup` does: a staff channel, the two shared channels, the sign-up button and the reports channel. */
-export async function setUp(server: FakeServer, db: Db, settings: { podSize: number; podsOpenAt: number }): Promise<Stage> {
+export async function setUp(
+  server: FakeServer,
+  db: Db,
+  settings: { podSize: number; podsOpenAt: number; podStartsAt?: number },
+): Promise<Stage> {
   const staff = server.addRoom();
   await setStaffChannel(db, server.id, staff.id);
   await saveSettings(db, server.id, settings);

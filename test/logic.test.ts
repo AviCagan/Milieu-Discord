@@ -140,11 +140,28 @@ test('the digest gives totals and one line per pod', () => {
         genderRecipe: 'mixed',
         ageRecipe: 'narrow',
         seated: 6,
+        size: 6,
+        filling: false,
         notesLastDay: 12,
         secondsLastDay: 520,
         activeLastDay: 4,
         activeLast3Days: 5,
         activeLast7Days: 6,
+        lastNoteAt: null,
+      },
+      {
+        podId: 4,
+        name: '561',
+        genderRecipe: 'women',
+        ageRecipe: 'any',
+        seated: 2,
+        size: 6,
+        filling: true,
+        notesLastDay: 1,
+        secondsLastDay: 20,
+        activeLastDay: 1,
+        activeLast3Days: 1,
+        activeLast7Days: 1,
         lastNoteAt: null,
       },
     ],
@@ -155,6 +172,8 @@ test('the digest gives totals and one line per pod', () => {
   assert.match(digest, /\*\*Pod 547\*\* \(mixed, narrow age\) · 6 seated · 12 notes and 8:40 of audio in 24h/);
   assert.match(digest, /active in 1\/3\/7 days: 4\/5\/6 · no notes yet/);
   assert.match(digest, /Week 2 check-in, 4 answered: active 3\.8 · connections 4\.0/);
+  // A pod that opened with seats free is shown as filling, and is not flagged as quiet for being small.
+  assert.match(digest, /\*\*Pod 561\*\* \(female, any age\) · 2 of 6 seated, still filling · 1 notes/);
   assert.doesNotMatch(digest, /under 3 active/);
 });
 

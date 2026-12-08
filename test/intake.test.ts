@@ -47,7 +47,7 @@ const next = async (userId: string) => {
 
 before(async () => {
   db = await testDb();
-  stage = await setUp(server, db, { podSize: 3, podsOpenAt: 99 });
+  stage = await setUp(server, db, { podSize: 3, podsOpenAt: 99, podStartsAt: 3 });
   for (const userId of ['a', 'b', 'c']) server.join(userId);
 });
 after(() => db.close());

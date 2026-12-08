@@ -98,6 +98,9 @@ const plan = (...members: Member[]): PlannedPod[] => [
   { genderRecipe: 'women', ageRecipe: 'narrow', members: members.map(asCandidate) },
 ];
 
+// Passed as the pod size when a pod is to have exactly as many seats as it has members.
+const FULL = 0;
+
 test('migrations apply once', async () => {
   assert.deepEqual(await migrate(db), []);
 });
@@ -167,7 +170,7 @@ test('waiting members are listed in sign-up order and leave the list once seated
   assert.deepEqual((await waitingMembers(db, guild)).map((m) => m.nickname), ['Amber Fox', 'Blue Heron']);
   assert.deepEqual(await counts(db, guild), { signedUp: 2, waiting: 2, seated: 0, pods: 0 });
 
-  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a), ['Warm Lantern']));
+  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a), ['Warm Lantern'], FULL));
   assert.ok(pod);
   assert.deepEqual((await waitingMembers(db, guild)).map((m) => m.nickname), ['Blue Heron']);
   assert.deepEqual(await counts(db, guild), { signedUp: 2, waiting: 1, seated: 1, pods: 1 });
@@ -177,14 +180,14 @@ test('waiting members are listed in sign-up order and leave the list once seated
   assert.equal(await podName(db, pod.podId), 'Warm Lantern');
   assert.deepEqual(await usedPodNames(db, guild), ['Warm Lantern']);
   // A pod name is used once per server, whatever its capitals.
-  await assert.rejects(db.transaction((tx) => createPods(tx, guild, plan(b), ['warm lantern'])));
+  await assert.rejects(db.transaction((tx) => createPods(tx, guild, plan(b), ['warm lantern'], FULL)));
 });
 
 test('a pod that cannot be saved whole is not saved at all', async () => {
   const guild = newGuild();
   const real = await signUp(guild, 'a', 'Amber Fox');
   const ghost = { ...real, id: 999_999 };
-  await assert.rejects(db.transaction((tx) => createPods(tx, guild, plan(real, ghost), ['Warm Lantern'])));
+  await assert.rejects(db.transaction((tx) => createPods(tx, guild, plan(real, ghost), ['Warm Lantern'], FULL)));
   assert.equal((await counts(db, guild)).pods, 0);
   assert.equal(await openSeat(db, real.id), undefined);
 });
@@ -193,7 +196,7 @@ test('leaving a pod frees the seat, and leaving the server takes the member off 
   const guild = newGuild();
   const a = await signUp(guild, 'a', 'Amber Fox');
   const b = await signUp(guild, 'b', 'Blue Heron');
-  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a, b), ['Warm Lantern']));
+  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a, b), ['Warm Lantern'], FULL));
   assert.ok(pod);
 
   assert.equal(await endSeat(db, a.id, 'left the pod'), pod.podId);
@@ -216,7 +219,7 @@ test('a note is logged with all its copies, and shows on the roster', async () =
   const guild = newGuild();
   const a = await signUp(guild, 'a', 'Amber Fox');
   const b = await signUp(guild, 'b', 'Blue Heron');
-  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a, b), ['Warm Lantern']));
+  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a, b), ['Warm Lantern'], FULL));
   const seat = await openSeat(db, a.id);
   assert.ok(pod && seat);
 
@@ -250,7 +253,7 @@ test('pod activity counts notes, audio and active members in each window', async
   const a = await signUp(guild, 'a', 'Amber Fox');
   const b = await signUp(guild, 'b', 'Blue Heron');
   const c = await signUp(guild, 'c', 'Coral Finch');
-  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a, b, c), ['Warm Lantern']));
+  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a, b, c), ['Warm Lantern'], FULL));
   assert.ok(pod);
 
   const now = new Date('2026-12-10T12:00:00Z');
@@ -327,7 +330,7 @@ test('someone marked inactive or removed by staff is not waiting for a seat', as
   assert.equal((await memberByNickname(db, guild, '  blue heron '))?.id, b.id, 'a nickname is found whatever its capitals');
   assert.equal(await memberByNickname(db, guild, 'Nobody Here'), undefined);
 
-  await db.transaction((tx) => createPods(tx, guild, plan(a), ['Warm Lantern']));
+  await db.transaction((tx) => createPods(tx, guild, plan(a), ['Warm Lantern'], FULL));
   assert.equal(await hasLaunched(db, guild), true);
 });
 
@@ -354,7 +357,7 @@ test('a report is opened, warned at most once, then removed or dismissed, and ea
   const guild = newGuild();
   const a = await signUp(guild, 'a', 'Amber Fox');
   const b = await signUp(guild, 'b', 'Blue Heron');
-  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a, b), ['Warm Lantern']));
+  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a, b), ['Warm Lantern'], FULL));
   assert.ok(pod);
   await setReportsChannel(db, guild, 'reports-1');
   assert.equal((await getGuildSettings(db, guild)).reportsChannelId, 'reports-1');
@@ -398,7 +401,7 @@ test("the notes offered when reporting are the named person's, newest first, as 
   const guild = newGuild();
   const a = await signUp(guild, 'a', 'Amber Fox');
   const b = await signUp(guild, 'b', 'Blue Heron');
-  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a, b), ['Warm Lantern']));
+  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a, b), ['Warm Lantern'], FULL));
   const [seatA, seatB] = [await openSeat(db, a.id), await openSeat(db, b.id)];
   assert.ok(pod && seatA && seatB);
   const roomA = `room-${guild}-a`;
@@ -435,7 +438,7 @@ test('combining pods closes the old ones and seats everyone in one new pod', asy
   const [a, b, c] = [await signUp(guild, 'a', 'Amber Fox'), await signUp(guild, 'b', 'Blue Heron'), await signUp(guild, 'c', 'Coral Finch')];
   const d = await signUp(guild, 'd', 'Dusty Owl');
   const [first, second] = await db.transaction((tx) =>
-    createPods(tx, guild, [...plan(a, b), ...plan(c, d)], ['Warm Lantern', 'Quiet Harbour']),
+    createPods(tx, guild, [...plan(a, b), ...plan(c, d)], ['Warm Lantern', 'Quiet Harbour'], FULL),
   );
   assert.ok(first && second);
   assert.deepEqual(await podsWithSpace(db, guild), [], 'a full pod has no space');
@@ -474,7 +477,7 @@ test('erasing a member leaves counts behind and nothing that says who they were'
   const guild = newGuild();
   const a = await signUp(guild, 'a', 'Amber Fox');
   const b = await signUp(guild, 'b', 'Blue Heron');
-  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a, b), ['Warm Lantern']));
+  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a, b), ['Warm Lantern'], FULL));
   const seat = await openSeat(db, a.id);
   assert.ok(pod && seat);
   await recordNote(
@@ -513,7 +516,7 @@ test('erasing a member leaves counts behind and nothing that says who they were'
 test('only picks made by both people count as a pair, and they outlast the pod', async () => {
   const guild = newGuild();
   const [a, b, c] = [await signUp(guild, 'a', 'Amber Fox'), await signUp(guild, 'b', 'Blue Heron'), await signUp(guild, 'c', 'Coral Finch')];
-  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a, b, c), ['Warm Lantern']));
+  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a, b, c), ['Warm Lantern'], FULL));
   assert.ok(pod);
   await saveKeepPicks(db, a.id, pod.podId, [b.id, c.id, a.id]);
   await saveKeepPicks(db, b.id, pod.podId, [a.id]);
@@ -536,7 +539,7 @@ test("starting again forgets one server's members and pods, and keeps its settin
   const a = await signUp(guild, 'a', 'Amber Fox');
   const b = await signUp(guild, 'b', 'Blue Heron');
   const elsewhere = await signUp(other, 'a', 'Amber Fox');
-  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a, b), ['Warm Lantern']));
+  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a, b), ['Warm Lantern'], FULL));
   const seat = await openSeat(db, a.id);
   assert.ok(pod && seat);
   await recordNote(
@@ -568,7 +571,7 @@ test("starting again forgets one server's members and pods, and keeps its settin
 test('a check-in answer given in a second pod does not replace the one given in the first', async () => {
   const guild = newGuild();
   const a = await signUp(guild, 'a', 'Amber Fox');
-  const [first] = await db.transaction((tx) => createPods(tx, guild, plan(a), ['Warm Lantern']));
+  const [first] = await db.transaction((tx) => createPods(tx, guild, plan(a), ['Warm Lantern'], FULL));
   assert.ok(first);
   const answer = (podId: number | undefined, value: number) =>
     saveAnswer(db, { memberId: a.id, survey: 'weekly', period: 1, question: 'active', value, ...(podId ? { podId } : {}) });
@@ -576,7 +579,7 @@ test('a check-in answer given in a second pod does not replace the one given in 
   await answer(first.podId, 3);
 
   await endSeat(db, a.id, 'pods combined');
-  const [second] = await db.transaction((tx) => createPods(tx, guild, plan(a), ['Quiet Harbour']));
+  const [second] = await db.transaction((tx) => createPods(tx, guild, plan(a), ['Quiet Harbour'], FULL));
   assert.ok(second);
   await answer(second.podId, 5);
   const rows = await db.query<{ pod_id: number; value: number }>('select pod_id, value from answers where member_id = $1 order by pod_id', [a.id]);
@@ -592,7 +595,7 @@ test('a report card can count only the reports made before it', async () => {
   const guild = newGuild();
   const a = await signUp(guild, 'a', 'Amber Fox');
   const b = await signUp(guild, 'b', 'Blue Heron');
-  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a, b), ['Warm Lantern']));
+  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a, b), ['Warm Lantern'], FULL));
   assert.ok(pod);
   const report = () => addReport(db, { reporterId: a.id, reportedId: b.id, podId: pod.podId, noteId: null, details: '' });
   const [first, second, third] = [await report(), await report(), await report()];
@@ -606,13 +609,13 @@ test('a report card can count only the reports made before it', async () => {
 test('the pod staff closed is remembered for its members until they are seated again', async () => {
   const guild = newGuild();
   const [a, b, c] = [await signUp(guild, 'a', 'Amber Fox'), await signUp(guild, 'b', 'Blue Heron'), await signUp(guild, 'c', 'Coral Finch')];
-  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a, b, c), ['Warm Lantern']));
+  const [pod] = await db.transaction((tx) => createPods(tx, guild, plan(a, b, c), ['Warm Lantern'], FULL));
   assert.ok(pod);
   await endSeat(db, c.id, 'inactive');
   await closePod(db, guild, pod.podId);
   assert.deepEqual([...(await lastClosedPods(db, guild))].sort(), [[a.id, pod.podId], [b.id, pod.podId]]);
 
-  const [next] = await db.transaction((tx) => createPods(tx, guild, plan(a), ['Quiet Harbour']));
+  const [next] = await db.transaction((tx) => createPods(tx, guild, plan(a), ['Quiet Harbour'], FULL));
   assert.ok(next);
   assert.deepEqual([...(await lastClosedPods(db, guild))], [[b.id, pod.podId]]);
 });

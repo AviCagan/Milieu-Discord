@@ -4,6 +4,12 @@ export interface Settings {
   podSize: number;
   /** Sign-ups needed before the first pods open. */
   podsOpenAt: number;
+  /**
+   * Once the first pods are open, how many people must be waiting to start a new pod. A pod
+   * started with fewer than `podSize` fills as more people sign up. Setting it to the pod size
+   * means a pod only ever opens full.
+   */
+  podStartsAt: number;
   /** Longest voice note the bot passes on, in seconds. */
   noteCapSeconds: number;
   /** Hour of the day, UTC, when the daily digest is posted. */
@@ -15,6 +21,7 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   podSize: 6,
   podsOpenAt: 30,
+  podStartsAt: 2,
   noteCapSeconds: 60,
   digestHourUtc: 14,
   interests: [
@@ -41,6 +48,7 @@ export type Gender = (typeof GENDERS)[number];
 const LIMITS = {
   podSize: { min: 2, max: 10 },
   podsOpenAt: { min: 2, max: 500 },
+  podStartsAt: { min: 2, max: 10 },
   noteCapSeconds: { min: 5, max: 1200 },
   digestHourUtc: { min: 0, max: 23 },
 } as const;

@@ -68,10 +68,12 @@ export function renderDigest(
   ];
   for (const pod of pods) {
     const last = pod.lastNoteAt ? `last note <t:${Math.floor(pod.lastNoteAt.getTime() / 1000)}:R>` : 'no notes yet';
-    const thin = pod.activeLast7Days < THIN_POD ? ` · **under ${THIN_POD} active this week**` : '';
+    // A pod that is still filling is small because it is new, not because it has gone quiet.
+    const thin = !pod.filling && pod.activeLast7Days < THIN_POD ? ` · **under ${THIN_POD} active this week**` : '';
+    const seated = pod.filling ? `${pod.seated} of ${pod.size} seated, still filling` : `${pod.seated} seated`;
     lines.push(
       '',
-      `**${podTitle(pod.name)}** (${RECIPE_LABELS[pod.genderRecipe]}, ${pod.ageRecipe} age) · ${pod.seated} seated · ` +
+      `**${podTitle(pod.name)}** (${RECIPE_LABELS[pod.genderRecipe]}, ${pod.ageRecipe} age) · ${seated} · ` +
         `${pod.notesLastDay} notes and ${formatDuration(pod.secondsLastDay)} of audio in 24h · ` +
         `active in 1/3/7 days: ${pod.activeLastDay}/${pod.activeLast3Days}/${pod.activeLast7Days} · ${last}${thin}`,
     );

@@ -53,6 +53,7 @@ import { formatDuration } from './voice.js';
 const NUMBER_OPTIONS: { option: string; setting: NumberSetting; description: string }[] = [
   { option: 'pod_size', setting: 'podSize', description: 'People per pod, for pods opened from now on' },
   { option: 'pods_open_at', setting: 'podsOpenAt', description: 'Sign-ups needed before the first pods open' },
+  { option: 'pod_starts_at', setting: 'podStartsAt', description: 'After that, people needed waiting to start a pod, which then fills' },
   { option: 'note_cap_seconds', setting: 'noteCapSeconds', description: 'Longest voice note, in seconds' },
   { option: 'digest_hour_utc', setting: 'digestHourUtc', description: 'Hour of the daily digest, 0 to 23, UTC' },
 ];
@@ -88,7 +89,7 @@ export const pilotCommand = (() => {
     sub.setName('open-pods').setDescription('Try now to match the people waiting into pods. This normally happens by itself'),
   );
   command.addSubcommand((sub) => {
-    sub.setName('set').setDescription('Change pod size, the launch number, the voice note limit or the digest hour');
+    sub.setName('set').setDescription('Change pod size, the launch number, when a new pod starts, the voice note limit or the digest hour');
     for (const { option, description } of NUMBER_OPTIONS) {
       sub.addIntegerOption((builder) => builder.setName(option).setDescription(description));
     }
@@ -259,6 +260,9 @@ function describeSettings(settings: Settings): string {
   return [
     `Pod size: ${settings.podSize}`,
     `Pods open at: ${settings.podsOpenAt} sign-ups`,
+    settings.podStartsAt < settings.podSize
+      ? `After that, a new pod starts with: ${settings.podStartsAt} people waiting, and fills to ${settings.podSize}`
+      : 'After that, a new pod starts with: a full pod of people waiting',
     `Voice note limit: ${formatDuration(settings.noteCapSeconds)}`,
     `Daily digest: ${settings.digestHourUtc}:00 UTC`,
     `Interests: ${settings.interests.join(', ')}`,

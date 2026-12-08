@@ -338,6 +338,15 @@ const MIGRATIONS: { name: string; statements: string[] }[] = [
       `create unique index seats_room on seats (room_channel_id)`,
     ],
   },
+  {
+    name: '016_filling_pods',
+    statements: [
+      // When a pod first had every seat taken. A pod can now open with seats free and fill as
+      // people sign up; until it has, this is empty. Every pod before this change opened full.
+      `alter table pods add column filled_at timestamptz`,
+      `update pods set filled_at = opened_at`,
+    ],
+  },
 ];
 
 export async function migrate(db: Db): Promise<string[]> {

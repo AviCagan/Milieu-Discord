@@ -36,7 +36,7 @@ const join = (userId: string) => signUp(stage, userId, { nickname: NAMES[userId]
 
 before(async () => {
   db = await testDb();
-  stage = await setUp(server, db, { podSize: 3, podsOpenAt: 3 });
+  stage = await setUp(server, db, { podSize: 3, podsOpenAt: 3, podStartsAt: 3 });
   for (const userId of Object.keys(NAMES)) server.join(userId);
   for (const userId of ['a', 'b', 'c']) await join(userId);
 });
