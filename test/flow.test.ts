@@ -308,7 +308,10 @@ test('someone who comes back to the server gets fresh rooms and takes the free s
   assert.match(podCard(room)?.content ?? '', /Coral Finch\*\* \(you\)/);
   assert.match(lastPost(await podRoomOf(stage, 'u1')), /\*\*Coral Finch\*\* has joined your pod/);
   assert.match(allPosts(await deskOf(stage, 'u3')), /Front desk/);
-  assert.equal(heard(room), 0, 'none of the notes from before they left are in the new room');
+  // Their new room is played what the pod said lately, as for anyone who joins a pod that is already talking.
+  assert.ok(heard(room) > 0);
+  assert.ok(room.visible.every((post) => post.via?.username !== 'Coral Finch'), 'their own notes are not played back to them');
+  assert.match(allPosts(room), /\*\*Earlier in your pod\.\*\*/);
   assert.equal(server.named('waiting-room').length, 0);
 
   // Someone who never signed up gets no rooms by joining; they start at the shared channel.

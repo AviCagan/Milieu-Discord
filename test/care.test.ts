@@ -608,14 +608,15 @@ test('erasing a member removes their rooms, their voice notes from other rooms a
   const [room, desk] = [await podRoomOf(stage, 'c'), await deskOf(stage, 'c')];
   const fromCoral = async (userId: string) =>
     (await podRoomOf(stage, userId)).visible.filter((post) => post.via?.username === 'Coral Finch').length;
-  const copies = await fromCoral('a');
-  assert.ok(copies > 0);
+  // Amber Fox heard them as they were sent. Zinc Lynx joined later and was played them on arriving.
+  const copies = (await fromCoral('a')) + (await fromCoral('z'));
+  assert.ok((await fromCoral('a')) > 0 && (await fromCoral('z')) > 0);
   const notes = async () => (await db.query('select id from notes where member_id = $1', [coral.id])).length;
   const sent = await notes();
 
-  // Their notes were also relayed to Blue Heron, whose room has gone since, so only Amber Fox's copies remain to remove.
+  // Their notes were also relayed to Blue Heron, whose room has gone since, so those copies are not there to remove.
   assert.equal(await eraseFromPilot(guild, db, coral), copies);
-  assert.equal(await fromCoral('a'), 0);
+  assert.deepEqual([await fromCoral('a'), await fromCoral('z')], [0, 0]);
   assert.ok(heard(await podRoomOf(stage, 'a')) > 0, "other people's notes stay");
   assert.deepEqual([room.deleted, desk.deleted], [true, true]);
   assert.equal(await memberByUser(db, server.id, 'c'), undefined);

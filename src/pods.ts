@@ -8,6 +8,7 @@ import {
   combinePods,
   createPods,
   dailyPrompts,
+  latestDailyPrompt,
   hasLaunched,
   lastClosedPods,
   mutualKeepPairs,
@@ -32,6 +33,7 @@ import {
   type GenderRecipe,
   type PlannedPod,
 } from './matching.js';
+import { replayEarlierNotes } from './history.js';
 import { clearHostRooms, seatHost } from './host.js';
 import { refreshPodCards } from './podCard.js';
 import { pinging } from './notify.js';
@@ -174,13 +176,24 @@ export function describeOpened(pods: CreatedPod[]): string {
 
 const JOINING =
   '**Welcome to your pod.** You are joining a pod that is already talking. Say hello with a voice note: who are you, and what made you want to join?';
+// For someone who has just been played what the pod said before they came.
+const JOINING_AFTER_NOTES =
+  '**Welcome to your pod.** You are joining a pod that is already talking: the voice notes above are what it said before you joined. ' +
+  'Say hello with a voice note: who are you, and what made you want to join?';
+
+/** Someone who has just taken a seat in a pod that was already open. */
+export interface Newcomer {
+  podId: number;
+  memberId: number;
+}
 
 /**
  * Give freed seats to people in the waiting room. Each seat goes to the best fit who suits the
- * pod's kind and has no block with anyone in it. Returns how many seats were filled.
+ * pod's kind and has no block with anyone in it. Returns who was seated; they are welcomed
+ * afterwards, with `welcomeNewcomers`.
  */
-export async function fillOpenSeats(guild: Guild, db: Db, settings: Settings): Promise<number> {
-  let filled = 0;
+export async function fillOpenSeats(guild: Guild, db: Db, settings: Settings): Promise<Newcomer[]> {
+  const seated: Newcomer[] = [];
   const bonds = await bondsIn(db, guild.id);
   for (const pod of await podsWithSpace(db, guild.id)) {
     for (let seat = 0; seat < pod.free; seat += 1) {
@@ -196,23 +209,44 @@ export async function fillOpenSeats(guild: Guild, db: Db, settings: Settings): P
       if (!newcomer) break;
       await seatMember(db, pod.podId, newcomer.id);
       pod.members.push(newcomer);
-      filled += 1;
+      seated.push({ podId: pod.podId, memberId: newcomer.id });
 
       await refreshPodCards(guild, db, pod.podId, settings.noteCapSeconds);
       const roster = await podRoster(db, pod.podId);
       const name = roster.find((mate) => mate.memberId === newcomer.id)?.nickname;
       for (const mate of roster) {
+        // The newcomer's own welcome comes after they have been played what the pod said before.
+        if (mate.memberId === newcomer.id) continue;
         const room = await fetchRoom(guild, mate.roomChannelId);
-        // The newcomer is mentioned, so they are told the moment they have a pod.
-        const message =
-          mate.memberId === newcomer.id
-            ? pinging(mate.userId, JOINING)
-            : { content: `**${name}** has joined your pod.`, allowedMentions: { parse: [] } };
-        await room?.send(message).catch(() => undefined);
+        await room?.send({ content: `**${name}** has joined your pod.`, allowedMentions: { parse: [] } }).catch(() => undefined);
       }
     }
   }
-  return filled;
+  return seated;
+}
+
+/**
+ * Welcome the people who have just joined pods that were already open. Each is first played
+ * the pod's recent voice notes, so they arrive in a conversation, and is then told to say
+ * hello, with the pod's latest prompt to answer if it has had one. This can take a while for a
+ * busy pod, so it is done after the seats are settled and does not hold up anyone else's.
+ */
+export async function welcomeNewcomers(guild: Guild, db: Db, newcomers: Newcomer[]): Promise<void> {
+  for (const { podId, memberId } of newcomers) {
+    try {
+      // They may have left again in the moment since.
+      const mate = (await podRoster(db, podId)).find((seated) => seated.memberId === memberId);
+      const room = mate && (await fetchRoom(guild, mate.roomChannelId));
+      if (!mate || !room) continue;
+      const heard = await replayEarlierNotes(guild, db, podId, mate);
+      const prompt = await latestDailyPrompt(db, podId);
+      const words = [heard > 0 ? JOINING_AFTER_NOTES : JOINING, ...(prompt ? [`**The pod’s latest prompt:** ${prompt}`] : [])].join('\n');
+      // The mention tells them the moment they have a pod.
+      await room.send(pinging(mate.userId, words));
+    } catch (error) {
+      console.error(`Pod ${podId}: could not welcome a newcomer:`, error);
+    }
+  }
 }
 
 /**

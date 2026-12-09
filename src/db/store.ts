@@ -569,6 +569,59 @@ export async function recordNote(
   });
 }
 
+/** A voice note sent in a pod before someone joined it, and every place a copy of it lives. */
+export interface EarlierNote {
+  noteId: number;
+  nickname: string;
+  avatar: number;
+  copies: NoteCopy[];
+}
+
+/**
+ * The latest voice notes in a pod that someone who has just joined has not heard, oldest
+ * first. They are the notes of the people sitting in the pod now. Left out are the newcomer's
+ * own, those of anyone they have a block with, and any that are already in their room.
+ */
+export async function earlierNotes(
+  db: Db,
+  podId: number,
+  memberId: number,
+  roomChannelId: string,
+  limit: number,
+): Promise<EarlierNote[]> {
+  const rows = await db.query<{ id: number; nickname: string; avatar: number }>(
+    `select n.id, m.nickname, m.avatar from notes n join members m on m.id = n.member_id
+     where n.pod_id = $1 and n.member_id <> $2 and m.nickname is not null and m.avatar is not null
+       and exists (select 1 from seats s where s.pod_id = n.pod_id and s.member_id = n.member_id and s.left_at is null)
+       and not exists (
+         select 1 from blocks b
+         where (b.blocker_id = $2 and b.blocked_id = n.member_id) or (b.blocker_id = n.member_id and b.blocked_id = $2))
+       and not exists (select 1 from note_copies c where c.note_id = n.id and c.channel_id = $3)
+     order by n.sent_at desc, n.id desc limit $4`,
+    [podId, memberId, roomChannelId, limit],
+  );
+  if (rows.length === 0) return [];
+  const copies = await db.query<{ note_id: number; channel_id: string; message_id: string }>(
+    'select note_id, channel_id, message_id from note_copies where note_id = any($1::int[])',
+    [rows.map((row) => row.id)],
+  );
+  return rows.reverse().map((row) => ({
+    noteId: row.id,
+    nickname: row.nickname,
+    avatar: row.avatar,
+    copies: copies.filter((copy) => copy.note_id === row.id).map((copy) => ({ channelId: copy.channel_id, messageId: copy.message_id })),
+  }));
+}
+
+/** Put on record one more copy of a note, such as the one replayed to someone who joined later. */
+export async function addNoteCopy(db: Db, noteId: number, copy: NoteCopy): Promise<void> {
+  await db.query('insert into note_copies (message_id, note_id, channel_id) values ($1, $2, $3) on conflict do nothing', [
+    copy.messageId,
+    noteId,
+    copy.channelId,
+  ]);
+}
+
 /** Which of these messages are on record as a voice note or a copy of one. */
 export async function recordedMessages(db: Db, messageIds: string[]): Promise<Set<string>> {
   if (messageIds.length === 0) return new Set();
@@ -1117,6 +1170,16 @@ export async function claimDailyPrompt(db: Db, podId: number, promptId: number, 
 
 export async function setDailyPromptReach(db: Db, podId: number, promptId: number, roomsReached: number): Promise<void> {
   await db.query('update pod_prompts set rooms_reached = $3 where pod_id = $1 and prompt_id = $2', [podId, promptId, roomsReached]);
+}
+
+/** The wording of the last prompt from the daily list that this pod was sent, if it has had one. */
+export async function latestDailyPrompt(db: Db, podId: number): Promise<string | undefined> {
+  const [row] = await db.query<{ body: string }>(
+    `select d.body from pod_prompts pp join daily_prompts d on d.id = pp.prompt_id
+     where pp.pod_id = $1 order by pp.sent_at desc, d.position desc limit 1`,
+    [podId],
+  );
+  return row?.body;
 }
 
 /** How far an open pod has got through the list. */

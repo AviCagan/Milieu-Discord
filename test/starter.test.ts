@@ -105,6 +105,7 @@ test('the next person to sign up takes the free seat, and the pod is then full',
   await join('f');
   assert.equal(await podOf('f'), open.pod);
   assert.match(lastPost(await podRoomOf(stage, 'f')), /\*\*Welcome to your pod\.\*\* You are joining a pod that is already talking/);
+  assert.doesNotMatch(allPosts(await podRoomOf(stage, 'f')), /Earlier in your pod/, 'nothing has been said yet, so there is nothing to play');
   const mate = (await podRoster(db, open.pod)).find((seated) => seated.nickname !== 'Fern Otter');
   assert.equal(lastPost(server.room(mate?.roomChannelId)), '**Fern Otter** has joined your pod.');
   assert.deepEqual(await spaces(), []);

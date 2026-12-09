@@ -1,7 +1,7 @@
 import type { Guild } from 'discord.js';
 import type { Db } from './db/client.js';
 import { getGuildSettings } from './db/store.js';
-import { combineShortPods, describeOpened, fillOpenSeats, openPods } from './pods.js';
+import { combineShortPods, describeOpened, fillOpenSeats, openPods, welcomeNewcomers } from './pods.js';
 import { serialQueue } from './queue.js';
 import { notifyStaff } from './staff.js';
 import { refreshWaitingRooms } from './waiting.js';
@@ -13,14 +13,14 @@ export const oneAtATime = serialQueue();
 /**
  * Put everyone where they belong after anything changes who is seated or waiting.
  * In order: a free seat goes to someone in the waiting room; the first pods open once the
- * launch number of people are waiting, and after that a full pod's worth of people waiting
- * become a new pod; pods that have shrunk and add up to exactly one full pod are combined;
- * and every waiting room shows the new count.
+ * launch number of people are waiting, and after that people waiting start new pods; pods
+ * that have shrunk and add up to exactly one full pod are combined; and every waiting room
+ * is brought up to date. Anyone who joined a pod that was already open is then welcomed.
  */
-export function settlePods(guild: Guild, db: Db, seed: number = Date.now()): Promise<void> {
-  return oneAtATime(guild.id, async () => {
+export async function settlePods(guild: Guild, db: Db, seed: number = Date.now()): Promise<void> {
+  const newcomers = await oneAtATime(guild.id, async () => {
     const { settings } = await getGuildSettings(db, guild.id);
-    await fillOpenSeats(guild, db, settings);
+    const seated = await fillOpenSeats(guild, db, settings);
     const { opened, waiting, first } = await openPods(guild, db, settings, seed);
     if (opened.length > 0) {
       const heading = first
@@ -30,5 +30,9 @@ export function settlePods(guild: Guild, db: Db, seed: number = Date.now()): Pro
     }
     await combineShortPods(guild, db, settings, seed);
     await refreshWaitingRooms(guild, db);
+    return seated;
   });
+  // Playing a newcomer what their pod said before can take a while, so it waits until the
+  // seats are settled and the next change can go ahead.
+  await welcomeNewcomers(guild, db, newcomers);
 }

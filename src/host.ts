@@ -17,6 +17,7 @@ import {
   unavailableNicknames,
   type Member,
 } from './db/store.js';
+import { replayEarlierNotes } from './history.js';
 import { AVATAR_COUNT, pickOffers } from './nicknames.js';
 import { pinging } from './notify.js';
 import { refreshPodCards } from './podCard.js';
@@ -105,6 +106,19 @@ async function joinOpenPods(guild: Guild, db: Db, podIds: number[]): Promise<num
   return joined;
 }
 
+/**
+ * Play the host what each of these pods said lately, in their room for it. For pods that were
+ * already talking when the host joined them. It can take a while, so it is done outside the
+ * queue that seats people.
+ */
+export async function catchHostUp(guild: Guild, db: Db, podIds: number[]): Promise<void> {
+  for (const podId of podIds) {
+    const host = (await podRoster(db, podId)).find((mate) => mate.host);
+    if (!host) continue;
+    await replayEarlierNotes(guild, db, podId, host).catch((error) => console.error(`Pod ${podId}: could not catch the host up:`, error));
+  }
+}
+
 /** Delete the host's rooms for pods that have closed, or that they are no longer in. */
 export async function clearHostRooms(guild: Guild, db: Db): Promise<void> {
   for (const roomId of await retireHostRooms(db, guild.id)) {
@@ -114,18 +128,23 @@ export async function clearHostRooms(guild: Guild, db: Db): Promise<void> {
 }
 
 /**
- * Make this person the host and seat them in every open pod. Returns the nickname pods see
- * and how many pods they are now in, or nothing if they could not be made the host.
+ * Make this person the host and seat them in every open pod. Returns the nickname pods see,
+ * how many pods they are now in and which they have just joined, or nothing if they could not
+ * be made the host.
  */
-export async function startHosting(guild: Guild, db: Db, userId: string): Promise<{ nickname: string; pods: number } | undefined> {
+export async function startHosting(
+  guild: Guild,
+  db: Db,
+  userId: string,
+): Promise<{ nickname: string; pods: number; joined: number[] } | undefined> {
   await setHostUser(db, guild.id, userId);
   const host = await readyHost(guild, db);
   if (!host?.nickname) {
     await setHostUser(db, guild.id, null);
     return undefined;
   }
-  await joinOpenPods(guild, db, await podsWithoutHost(db, guild.id));
-  return { nickname: host.nickname, pods: (await hostSeats(db, guild.id)).length };
+  const joined = await joinOpenPods(guild, db, await podsWithoutHost(db, guild.id));
+  return { nickname: host.nickname, pods: (await hostSeats(db, guild.id)).length, joined };
 }
 
 /**

@@ -23,7 +23,7 @@ export function renderPodCard(
     ...lines,
     '',
     `Hold the microphone button to record a voice note of up to ${formatDuration(noteCapSeconds)}. ` +
-      'Everyone above hears it, and you hear theirs here. Typed messages are removed.',
+      'Everyone above hears it, and you hear theirs here. Someone who joins later hears the pod’s recent notes too. Typed messages are removed.',
     // The host has no front desk. Their card says what they are here as.
     hosting
       ? 'You are the host here: an extra voice, not one of the pod’s members.'

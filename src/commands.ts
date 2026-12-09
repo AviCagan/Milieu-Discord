@@ -37,7 +37,7 @@ import {
   restoreToPilot,
   syncRooms,
 } from './members.js';
-import { clearHostRooms, startHosting, stopHosting } from './host.js';
+import { catchHostUp, clearHostRooms, startHosting, stopHosting } from './host.js';
 import { oneAtATime, settlePods } from './placement.js';
 import { describeOpened, openPods } from './pods.js';
 import { MAX_PROMPT_LENGTH, PROMPTS_GROUP, handlePromptList, promptsForm } from './promptList.js';
@@ -320,6 +320,8 @@ async function handleHost(interaction: ChatInputCommandInteraction<'cached'>, db
     'and join every new pod as it opens. Pods see an ordinary pod-mate; the host does not take one of a pod\'s places.';
   await interaction.editReply({ content: done, allowedMentions: { parse: [] } });
   await notifyStaff(guild, db, done);
+  // In pods that were already talking, the host is played what was said lately, to know where things stand.
+  await catchHostUp(guild, db, started.joined);
 }
 
 export async function handlePilot(interaction: ChatInputCommandInteraction<'cached'>, db: Db): Promise<void> {
