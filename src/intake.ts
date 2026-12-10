@@ -40,7 +40,7 @@ import { settlePods } from './placement.js';
 import { fetchRoom } from './rooms.js';
 import { AGE_BANDS, GENDERS, type Gender, type Settings } from './settings.js';
 import { notifyStaff } from './staff.js';
-import { INACTIVE_AFTER_DAYS } from './waiting.js';
+import { INACTIVE_AFTER_DAYS, SIGN_UP_WITHIN_DAYS } from './waiting.js';
 import { PRIVACY_NOTE } from './wording.js';
 
 // The number of sign-ups at which staff are reminded they can start varying pod size.
@@ -59,7 +59,9 @@ export const INTAKE_PICTURE_AGAIN = 'intake:picture-again';
 const GENDER_LABELS: Record<Gender, string> = { man: 'Male', woman: 'Female', other: 'Other' };
 
 /** What everyone is told before they sign up about staying in a pod. */
-export const STAY_ACTIVE = `Pods are for people who take part: anyone who goes ${INACTIVE_AFTER_DAYS} days without a voice note loses their place.`;
+export const STAY_ACTIVE =
+  `Pods are for people who take part. Anyone who has not signed up within ${SIGN_UP_WITHIN_DAYS} days of joining, ` +
+  `or who goes ${INACTIVE_AFTER_DAYS} days without a voice note in their pod, is removed from the server. You are always welcome back.`;
 
 /** The sign-up message at the top of the shared rules-and-intake channel. */
 export function intakeMessage(): MessageCreateOptions {

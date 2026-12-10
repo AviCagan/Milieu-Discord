@@ -7,6 +7,8 @@ export const BACK_BUTTON = 'waiting:back';
 
 /** Days without a voice note before a member is moved to the waiting room. */
 export const INACTIVE_AFTER_DAYS = 3;
+/** Days someone has to sign up after joining the server, before they are removed from it. */
+export const SIGN_UP_WITHIN_DAYS = 3;
 
 /**
  * What a waiting room shows. It gives no numbers: members are not told how many people have

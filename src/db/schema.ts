@@ -368,6 +368,17 @@ const MIGRATIONS: { name: string; statements: string[] }[] = [
       `alter table members add column restarted_at timestamptz`,
     ],
   },
+  {
+    name: '019_removal_for_not_taking_part',
+    statements: [
+      // Someone who has not signed up within three days of joining is removed from the server.
+      // The three days are never counted from before this rule existed, so nobody who was
+      // already here is removed without the same notice as everyone else.
+      `alter table guild_settings add column sign_up_clock_from timestamptz not null default now()`,
+      // When the last reminder before removal was sent, so that removal always follows it by a day.
+      `alter table intake_nudges add column last_call_at timestamptz`,
+    ],
+  },
 ];
 
 export async function migrate(db: Db): Promise<string[]> {

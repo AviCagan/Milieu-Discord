@@ -86,6 +86,9 @@ before(async () => {
   db = await testDb();
   stage = await setUp(server, db, { podSize: 3, podsOpenAt: 3, podStartsAt: 3, notesInARow: 0 });
   for (const userId of Object.keys(NAMES)) server.join(userId);
+  // In this story the bot is not able to remove Coral Finch from the server, so when she goes
+  // quiet she is moved to a waiting room instead. Removal itself is told in its own story.
+  server.unkickable.add('c');
   // With a launch number of three, the third sign-up opens the first pod.
   for (const userId of ['a', 'b', 'c']) await join(userId);
   firstPod = (await podOf('a')) ?? 0;
@@ -128,7 +131,7 @@ test('a quiet member is nudged at their front desk after a day and again after t
   assert.deepEqual(await nicknames(firstPod), ['Amber Fox', 'Blue Heron', 'Coral Finch'], 'nobody is moved before three days');
 });
 
-test('after three days of silence a member is moved to a waiting room and given the inactive role', async () => {
+test('a silent member the bot cannot remove from the server is moved to a waiting room and given the inactive role', async () => {
   const oldRoom = await podRoomOf(stage, 'c');
   const desk = await deskOf(stage, 'c');
   await speak('a', later(3 * DAY));

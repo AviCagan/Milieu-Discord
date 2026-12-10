@@ -65,7 +65,7 @@ test('a new version of the bot brings its sign-up message up to date, and leaves
   assert.equal(await refreshIntakeMessage(guild, db), true);
   assert.equal(posted.content, intakeMessage().content);
   assert.match(posted.content, /record one short voice note to say hello/);
-  assert.match(posted.content, /anyone who goes 3 days without a voice note loses their place/);
+  assert.match(posted.content, /Anyone who has not signed up within 3 days of joining, or who goes 3 days without a voice note in their pod, is removed from the server/);
   assert.deepEqual(posted.buttons, ['Get started']);
   assert.equal(await refreshIntakeMessage(guild, db), false, 'nothing to change the second time');
   assert.equal(stage.intake.visible.length, 2, 'no second sign-up message is posted');

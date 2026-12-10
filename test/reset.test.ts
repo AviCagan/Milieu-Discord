@@ -30,7 +30,9 @@ before(async () => {
     await signUp(stage, userId, { nickname, gender: 'woman' });
   }
   await handleRoomMessage(server.message('a', await podRoomOf(stage, 'a'), { voiceSeconds: 10 }), db);
-  // Coral Finch goes quiet for five days, so there is an inactive role to clear too.
+  // Coral Finch goes quiet for five days. The bot is not able to remove her from the server, so she
+  // is moved to a waiting room with the inactive role, which leaves a role for the reset to clear too.
+  server.unkickable.add('c');
   const later = new Date(Date.now() + 5 * 24 * 3_600_000 + 3_600_000);
   await handleRoomMessage(server.message('a', await podRoomOf(stage, 'a'), { voiceSeconds: 10, at: later }), db);
   await handleRoomMessage(server.message('b', await podRoomOf(stage, 'b'), { voiceSeconds: 10, at: later }), db);

@@ -155,7 +155,12 @@ export async function recordIn(stage: Stage, userId: string, voiceSeconds = 6): 
  * everyone was who joined before the hello existed. The older stories are told that way, so
  * that the only voices in their pods are the ones each story is about.
  */
-export async function signUp(stage: Stage, userId: string, form: Form, options: { hello?: boolean } = {}): Promise<string> {
+export async function signUp(
+  stage: Stage,
+  userId: string,
+  form: Form,
+  options: { hello?: boolean; stopBeforeHello?: boolean } = {},
+): Promise<string> {
   let shown = await submitForm(stage, userId, form);
   // They tap the fourth picture and the second colour, which makes their rooms.
   if (shown.told.includes('Pick your picture')) {
@@ -163,7 +168,8 @@ export async function signUp(stage: Stage, userId: string, form: Form, options: 
     shown = await pressIntake(stage, userId, `${INTAKE_COLOUR_PREFIX}1`, handleColourPick, form.discordName);
   }
   const member = await memberByUser(stage.db, stage.server.id, userId);
-  if (!member || !shown.told.includes('One last step')) return shown.told;
+  // `stopBeforeHello` leaves them where some people stop: with their rooms, and the hello still to record.
+  if (!member || !shown.told.includes('One last step') || options.stopBeforeHello) return shown.told;
   if (options.hello) await recordIn(stage, userId);
   else await finishSignUp(stage.server.guild, stage.db, member, null);
   return shown.told;

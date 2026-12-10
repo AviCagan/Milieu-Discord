@@ -107,6 +107,8 @@ export interface GuildSettings {
   inactiveRoleId: string | null;
   /** The Discord account of the host, who sits in every pod. Kept through a reset. */
   hostUserId: string | null;
+  /** The three days someone has to sign up are never counted from before this moment. */
+  signUpClockFrom: Date | null;
   settings: Settings;
   lastDigestOn: string | null;
 }
@@ -119,6 +121,7 @@ export async function getGuildSettings(db: Db, guildId: string): Promise<GuildSe
     reports_channel_id: string | null;
     inactive_role_id: string | null;
     host_user_id: string | null;
+    sign_up_clock_from: Date | string | null;
     overrides: unknown;
     last_digest_on: string | null;
   }>('select * from guild_settings where guild_id = $1', [guildId]);
@@ -129,6 +132,7 @@ export async function getGuildSettings(db: Db, guildId: string): Promise<GuildSe
     reportsChannelId: row?.reports_channel_id ?? null,
     inactiveRoleId: row?.inactive_role_id ?? null,
     hostUserId: row?.host_user_id ?? null,
+    signUpClockFrom: row?.sign_up_clock_from ? new Date(row.sign_up_clock_from) : null,
     settings: mergeSettings(row?.overrides),
     lastDigestOn: row?.last_digest_on ?? null,
   };
@@ -1832,15 +1836,41 @@ export async function eraseMember(db: Db, memberId: number): Promise<void> {
 export async function signUpProgress(
   db: Db,
   guildId: string,
-): Promise<Map<string, { signedUp: boolean; removed: boolean; answeredForm: boolean; again: boolean }>> {
-  const rows = await db.query<{ user_id: string; signed_up: boolean; removed: boolean; answered: boolean; again: boolean }>(
-    `select user_id, signed_up_at is not null as signed_up, removed_at is not null as removed, gender is not null as answered,
-       restarted_at is not null as again
+): Promise<Map<string, { signedUp: boolean; removed: boolean; answeredForm: boolean; again: boolean; restartedAt: Date | null }>> {
+  const rows = await db.query<{ user_id: string; signed_up: boolean; removed: boolean; answered: boolean; restarted_at: Date | string | null }>(
+    `select user_id, signed_up_at is not null as signed_up, removed_at is not null as removed, gender is not null as answered, restarted_at
      from members where guild_id = $1`,
     [guildId],
   );
   return new Map(
-    rows.map((row) => [row.user_id, { signedUp: row.signed_up, removed: row.removed, answeredForm: row.answered, again: row.again }]),
+    rows.map((row) => [
+      row.user_id,
+      {
+        signedUp: row.signed_up,
+        removed: row.removed,
+        answeredForm: row.answered,
+        again: row.restarted_at !== null,
+        restartedAt: row.restarted_at === null ? null : new Date(row.restarted_at),
+      },
+    ]),
+  );
+}
+
+/** For each person who has been sent a reminder to sign up: when the last one before removal went out, if it has. */
+export async function signUpReminders(db: Db, guildId: string): Promise<Map<string, { lastCallAt: Date | null }>> {
+  const rows = await db.query<{ user_id: string; last_call_at: Date | string | null }>(
+    'select user_id, last_call_at from intake_nudges where guild_id = $1',
+    [guildId],
+  );
+  return new Map(rows.map((row) => [row.user_id, { lastCallAt: row.last_call_at === null ? null : new Date(row.last_call_at) }]));
+}
+
+/** Put on record that someone was sent, or could not be sent, the last reminder before removal. */
+export async function recordLastCall(db: Db, guildId: string, userId: string, now: Date, reached: boolean): Promise<void> {
+  await db.query(
+    `insert into intake_nudges (guild_id, user_id, nudged_at, reached, last_call_at) values ($1, $2, $3, $4, $3)
+     on conflict (guild_id, user_id) do update set last_call_at = excluded.last_call_at`,
+    [guildId, userId, now, reached],
   );
 }
 
@@ -1886,9 +1916,11 @@ export async function everyoneSigningUp(db: Db, guildId: string): Promise<Member
 /**
  * Take back someone's sign-up, so that they sign up again from the start. What they answered,
  * their name, picture and hello go. Their record stays, and with it any reports, removals and
- * blocks, so staff still see what came before. They are due the reminder to sign up once more.
+ * blocks, so staff still see what came before. They are due the reminders to sign up once more.
+ * `restartedAt` is set when this is because sign-up changed for everyone, and is null when it
+ * is one person losing their place.
  */
-export async function takeBackSignUp(db: Db, memberId: number, now: Date): Promise<void> {
+export async function takeBackSignUp(db: Db, memberId: number, restartedAt: Date | null): Promise<void> {
   await db.transaction(async (tx) => {
     await tx.query(`update seats set left_at = now(), left_reason = 'signing up again' where member_id = $1 and left_at is null and not host`, [
       memberId,
@@ -1905,7 +1937,7 @@ export async function takeBackSignUp(db: Db, memberId: number, now: Date): Promi
          hello_channel_id = null, hello_message_id = null, hello_seconds = null, hello_note_id = null,
          restarted_at = $2
        where id = $1`,
-      [memberId, now],
+      [memberId, restartedAt],
     );
   });
 }
