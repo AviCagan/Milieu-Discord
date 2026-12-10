@@ -8,6 +8,7 @@ import {
   combinePods,
   createPods,
   dailyPrompts,
+  getGuildSettings,
   latestDailyPrompt,
   hasLaunched,
   lastClosedPods,
@@ -33,12 +34,13 @@ import {
   type GenderRecipe,
   type PlannedPod,
 } from './matching.js';
+import { shareHello } from './hello.js';
 import { replayEarlierNotes } from './history.js';
 import { clearHostRooms, seatHost } from './host.js';
 import { refreshPodCards } from './podCard.js';
 import { pinging } from './notify.js';
 import { podNumbers, podTitle } from './podNames.js';
-import { sendOpeningPrompts } from './prompts.js';
+import { exampleLine } from './prompts.js';
 import { seeded } from './random.js';
 import { fetchRoom } from './rooms.js';
 import type { Settings } from './settings.js';
@@ -66,9 +68,11 @@ async function bondsIn(db: Db, guildId: string): Promise<Bonds> {
 }
 
 const INTRODUCTION = '**Your pod is open.** Say hello with a voice note: who are you, and what made you want to join?';
-// When staff have a daily prompt list, the first prompt follows this message.
-const INTRODUCTION_WITH_PROMPT =
-  '**Your pod is open.** Say hello with a voice note, then answer today’s prompt, just below. A new prompt arrives here every day.';
+// When pod-mates recorded a hello as they signed up, the pod opens with those.
+const INTRODUCTION_WITH_HELLOS =
+  '**Your pod is open.** The voice notes just below are your pod-mates saying hello. Listen, then reply to someone with a voice note.';
+// Added when staff have a daily prompt list.
+const PROMPT_EVERY_DAY = ' A new prompt arrives here every day.';
 // Added for a pod that opens with seats still free.
 const STILL_FILLING = ' Your pod is still filling, so more people will join as they sign up.';
 
@@ -138,29 +142,46 @@ export async function openPods(guild: Guild, db: Db, settings: Settings, seed: n
     opened.map((pod) => pod.podId),
   );
 
-  const introduction = (await dailyPrompts(db, guild.id)).length > 0 ? INTRODUCTION_WITH_PROMPT : INTRODUCTION;
+  const prompts = (await dailyPrompts(db, guild.id)).length > 0 ? PROMPT_EVERY_DAY : '';
   for (const pod of opened) {
     await refreshPodCards(guild, db, pod.podId, settings.noteCapSeconds);
-    const words = pod.memberIds.length < pod.size ? introduction + STILL_FILLING : introduction;
-    for (const mate of await podRoster(db, pod.podId)) {
+    const roster = await podRoster(db, pod.podId);
+    const filling = pod.memberIds.length < pod.size ? STILL_FILLING : '';
+    for (const mate of roster) {
       // The host's room has just told them which pod this is.
       if (mate.host) continue;
+      // What they are about to hear: the hellos of the others, if any of them recorded one.
+      const hellos = roster.some((other) => other.memberId !== mate.memberId && other.hasHello);
       const room = await fetchRoom(guild, mate.roomChannelId);
       await room
-        ?.send(pinging(mate.userId, words))
+        ?.send(pinging(mate.userId, (hellos ? INTRODUCTION_WITH_HELLOS : INTRODUCTION) + prompts + filling))
         .catch((error) => console.error(`Pod ${pod.podId}: could not post the introduction:`, error));
     }
   }
-  // Each new pod starts at the top of the daily prompt list, the moment it opens.
-  await sendOpeningPrompts(
-    guild,
-    db,
-    opened.map((pod) => pod.podId),
-    new Date(),
-  );
   // Anyone still waiting sees the new count.
   await refreshWaitingRooms(guild, db);
   return { opened, waiting: candidates.length - planned.reduce((sum, pod) => sum + pod.members.length, 0), first };
+}
+
+/**
+ * Play each member's hello to the rest of their new pod, so it opens with everyone having
+ * spoken. Done after the pods are open and the seats are settled, because it can take a while.
+ */
+export async function shareHellos(guild: Guild, db: Db, opened: CreatedPod[]): Promise<void> {
+  const { settings } = await getGuildSettings(db, guild.id);
+  for (const pod of opened) {
+    let shared = 0;
+    for (const mate of await podRoster(db, pod.podId)) {
+      if (!mate.hasHello) continue;
+      const done = await shareHello(guild, db, pod.podId, mate.memberId).catch((error) => {
+        console.error(`Pod ${pod.podId}: could not share a hello:`, error);
+        return false;
+      });
+      if (done) shared += 1;
+    }
+    // Each hello is that member's first note, which the pod card shows.
+    if (shared > 0) await refreshPodCards(guild, db, pod.podId, settings.noteCapSeconds);
+  }
 }
 
 /** A short line per new pod for the staff channel. */
@@ -174,12 +195,15 @@ export function describeOpened(pods: CreatedPod[]): string {
     .join('\n');
 }
 
-const JOINING =
-  '**Welcome to your pod.** You are joining a pod that is already talking. Say hello with a voice note: who are you, and what made you want to join?';
-// For someone who has just been played what the pod said before they came.
-const JOINING_AFTER_NOTES =
-  '**Welcome to your pod.** You are joining a pod that is already talking: the voice notes above are what it said before you joined. ' +
-  'Say hello with a voice note: who are you, and what made you want to join?';
+/** What a newcomer is told once they have been played the pod's earlier notes and the pod has been played their hello. */
+function welcome(heard: number, saidHello: boolean): string {
+  return [
+    '**Welcome to your pod.**',
+    saidHello ? 'Your pod has just heard your hello.' : 'You are joining a pod that is already talking.',
+    ...(heard > 0 ? ['The voice notes above are what it said before you joined.'] : []),
+    saidHello ? 'Listen, then reply to someone with a voice note.' : 'Say hello with a voice note: who are you, and what made you want to join?',
+  ].join(' ');
+}
 
 /** Someone who has just taken a seat in a pod that was already open. */
 export interface Newcomer {
@@ -227,9 +251,10 @@ export async function fillOpenSeats(guild: Guild, db: Db, settings: Settings): P
 
 /**
  * Welcome the people who have just joined pods that were already open. Each is first played
- * the pod's recent voice notes, so they arrive in a conversation, and is then told to say
- * hello, with the pod's latest prompt to answer if it has had one. This can take a while for a
- * busy pod, so it is done after the seats are settled and does not hold up anyone else's.
+ * the pod's recent voice notes, so they arrive in a conversation. Then the pod is played their
+ * hello, and they are welcomed, with the pod's latest prompt to answer if it has had one. This
+ * can take a while for a busy pod, so it is done after the seats are settled and does not
+ * hold up anyone else's.
  */
 export async function welcomeNewcomers(guild: Guild, db: Db, newcomers: Newcomer[]): Promise<void> {
   for (const { podId, memberId } of newcomers) {
@@ -239,8 +264,16 @@ export async function welcomeNewcomers(guild: Guild, db: Db, newcomers: Newcomer
       const room = mate && (await fetchRoom(guild, mate.roomChannelId));
       if (!mate || !room) continue;
       const heard = await replayEarlierNotes(guild, db, podId, mate);
+      const saidHello = await shareHello(guild, db, podId, memberId);
+      if (saidHello) {
+        const { settings } = await getGuildSettings(db, guild.id);
+        await refreshPodCards(guild, db, podId, settings.noteCapSeconds);
+      }
       const prompt = await latestDailyPrompt(db, podId);
-      const words = [heard > 0 ? JOINING_AFTER_NOTES : JOINING, ...(prompt ? [`**The pod’s latest prompt:** ${prompt}`] : [])].join('\n');
+      const words = [
+        welcome(heard, saidHello),
+        ...(prompt ? [`**The pod’s latest prompt:** ${prompt.body}${exampleLine(prompt.example)}`] : []),
+      ].join('\n');
       // The mention tells them the moment they have a pod.
       await room.send(pinging(mate.userId, words));
     } catch (error) {

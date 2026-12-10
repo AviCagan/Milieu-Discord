@@ -1,24 +1,18 @@
 import type { ButtonInteraction, ModalSubmitInteraction } from 'discord.js';
 import type { Db } from '../../src/db/client.js';
-import {
-  memberByUser,
-  saveSettings,
-  setFrontChannels,
-  setNicknameOffers,
-  setReportsChannel,
-  setStaffChannel,
-} from '../../src/db/store.js';
+import { memberByUser, saveSettings, setFrontChannels, setReportsChannel, setStaffChannel } from '../../src/db/store.js';
 import {
   INTAKE_COLOUR_PREFIX,
-  INTAKE_NICK_PREFIX,
   INTAKE_PICTURE_PREFIX,
+  finishSignUp,
   handleColourPick,
   handleIntakeForm,
-  handleNicknamePick,
   handlePicturePick,
   intakeMessage,
 } from '../../src/intake.js';
+import { handleRoomMessage } from '../../src/relay.js';
 import { createFrontChannels, createStaffChannel } from '../../src/rooms.js';
+import type { Settings } from '../../src/settings.js';
 import { buttonLabels, optionLabels, type FakeRoom, type FakeServer } from './discord.js';
 
 /** What the three story tests share: a server that has been set up, and people signing up in it. */
@@ -38,7 +32,7 @@ export interface Stage {
 export async function setUp(
   server: FakeServer,
   db: Db,
-  settings: { podSize: number; podsOpenAt: number; podStartsAt?: number },
+  settings: Partial<Settings> & { podSize: number; podsOpenAt: number },
 ): Promise<Stage> {
   const staff = server.addRoom();
   await setStaffChannel(db, server.id, staff.id);
@@ -59,14 +53,15 @@ export async function setUp(
 }
 
 export interface Form {
-  /** The nickname this person ends up with. The bot offers random ones, so the test puts this one on offer. */
+  /** The first name or nickname this person types, which is what their pod calls them. */
   nickname: string;
   gender: 'man' | 'woman' | 'other';
-  adult?: boolean;
-  /** The person's Discord username, which their nickname must not give away. */
+  /** The person's Discord username, which their name must not be. */
   discordName?: string;
   /** Their answer to the loneliness question, 1 (never) to 5 (often or always). */
   lonely?: number;
+  /** The interests they tick. Left out, they tick Music and Books. */
+  interests?: string[];
 }
 
 /** What someone was shown: the words, the labels of the buttons under them, and the choices in any lists. */
@@ -87,7 +82,7 @@ function screen(): { shown: Shown; say: (message: string | { content?: string; c
 }
 
 /** Fill in and submit the sign-up form as this person. Returns what they were shown next. */
-export async function submitForm(stage: Stage, userId: string, form: Omit<Form, 'nickname'>): Promise<Shown> {
+export async function submitForm(stage: Stage, userId: string, form: Form): Promise<Shown> {
   const { server, db, intake } = stage;
   const { shown, say } = screen();
   await handleIntakeForm(
@@ -98,8 +93,8 @@ export async function submitForm(stage: Stage, userId: string, form: Omit<Form, 
       guildId: server.id,
       guild: server.guild,
       fields: {
-        getCheckbox: () => form.adult ?? true,
-        getStringSelectValues: (id: string) => ({ gender: [form.gender], age: ['1'], interests: ['Music', 'Books'] })[id] ?? [],
+        getTextInputValue: () => form.nickname,
+        getStringSelectValues: (id: string) => ({ gender: [form.gender], age: ['1'], interests: form.interests ?? ['Music', 'Books'] })[id] ?? [],
         getRadioGroup: () => String(form.lonely ?? 3),
       },
       deferReply: async () => undefined,
@@ -144,22 +139,34 @@ export async function pressIntake(
   return shown;
 }
 
+/** Record a voice note in this person's own room, as they do to say hello and as they do in their pod. */
+export async function recordIn(stage: Stage, userId: string, voiceSeconds = 6): Promise<void> {
+  const room = await podRoomOf(stage, userId);
+  await handleRoomMessage(stage.server.message(userId, room, { voiceSeconds }), stage.db);
+}
+
 /**
- * Sign up as this person: the form, the picture, then their nickname. Returns the last thing they were told,
- * which for a refused form is the reason.
+ * Sign up as this person: the form with their name on it, the picture and its colour, then the
+ * last step. Returns the last thing they were told in the sign-up channel, which for a refused
+ * form is the reason and otherwise is where to record their hello.
+ *
+ * With `hello`, the last step is the real one: they record a hello in their new room, and each
+ * pod they join is played it. Without it they are signed up with no hello on record, as
+ * everyone was who joined before the hello existed. The older stories are told that way, so
+ * that the only voices in their pods are the ones each story is about.
  */
-export async function signUp(stage: Stage, userId: string, form: Form): Promise<string> {
+export async function signUp(stage: Stage, userId: string, form: Form, options: { hello?: boolean } = {}): Promise<string> {
   let shown = await submitForm(stage, userId, form);
-  // They tap the fourth picture and the second colour, which leads on to the nickname.
+  // They tap the fourth picture and the second colour, which makes their rooms.
   if (shown.told.includes('Pick your picture')) {
     await pressIntake(stage, userId, `${INTAKE_PICTURE_PREFIX}3`, handlePicturePick, form.discordName);
     shown = await pressIntake(stage, userId, `${INTAKE_COLOUR_PREFIX}1`, handleColourPick, form.discordName);
   }
   const member = await memberByUser(stage.db, stage.server.id, userId);
-  if (!member || !shown.told.includes('pick your nickname')) return shown.told;
-  // The names on offer are random, so the one this test wants is put among them, then picked.
-  await setNicknameOffers(stage.db, member.id, [[form.nickname, 'Spare Name One', 'Spare Name Two']]);
-  return (await pressIntake(stage, userId, `${INTAKE_NICK_PREFIX}${form.nickname}`, handleNicknamePick, form.discordName)).told;
+  if (!member || !shown.told.includes('One last step')) return shown.told;
+  if (options.hello) await recordIn(stage, userId);
+  else await finishSignUp(stage.server.guild, stage.db, member, null);
+  return shown.told;
 }
 
 /** A member's pod room, where voice notes are sent and heard. */

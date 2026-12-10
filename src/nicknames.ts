@@ -170,6 +170,40 @@ export function cleanNickname(raw: string, ownNames: readonly string[] = []): { 
   return { nickname };
 }
 
+const MIN_NAME_LETTERS = 2;
+const MAX_NAME_LENGTH = 20;
+
+/**
+ * Tidy the name a person types when they sign up: their first name, or a nickname they go by.
+ * It is letters only, in one or two words, and nothing offensive. It may not be the person's
+ * Discord username, which is what someone would search for to find their account; a first name
+ * that only appears in their display name is fine. Returns the name, or why it cannot be used.
+ */
+export function cleanName(raw: string, usernames: readonly string[] = []): { nickname: string } | { problem: string } {
+  const nickname = raw.trim().replace(/\s+/g, ' ');
+  if (!/^[\p{L}' -]+$/u.test(nickname)) {
+    return { problem: 'A name can use letters, spaces, hyphens and apostrophes only.' };
+  }
+  const letters = lettersOf(nickname);
+  if (letters.length < MIN_NAME_LETTERS || nickname.length > MAX_NAME_LENGTH) {
+    return { problem: `A name needs at least ${MIN_NAME_LETTERS} letters, and no more than ${MAX_NAME_LENGTH} characters.` };
+  }
+  if (nickname.split(' ').length > 2) {
+    return { problem: 'A name is one or two words.' };
+  }
+  const lower = nickname.toLowerCase();
+  if (DISCORD_REFUSES_ANYWHERE.some((word) => lower.includes(word)) || DISCORD_REFUSES_AS_NAME.includes(lower)) {
+    return { problem: 'That name contains a word Discord does not allow. Please use another.' };
+  }
+  if (isOffensive(nickname)) {
+    return { problem: 'That name is not allowed here. Please use your first name or a nickname you go by.' };
+  }
+  if (usernames.some((username) => lettersOf(username) === letters)) {
+    return { problem: 'That is your Discord username, which would let your pod find your account. Use your first name or a nickname instead.' };
+  }
+  return { nickname };
+}
+
 // Nicknames are made from one word of each list, such as "Amber Fox". Pod names use places
 // ("Warm Lantern"), so a nickname is never mistaken for a pod.
 const NICKNAME_FIRST = [

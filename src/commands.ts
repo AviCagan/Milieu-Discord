@@ -37,15 +37,15 @@ import {
   restoreToPilot,
   syncRooms,
 } from './members.js';
-import { catchHostUp, clearHostRooms, startHosting, stopHosting } from './host.js';
+import { catchHostUp, clearHostRooms, nameHost, startHosting, stopHosting } from './host.js';
 import { oneAtATime, settlePods } from './placement.js';
-import { describeOpened, openPods } from './pods.js';
+import { describeOpened, openPods, shareHellos } from './pods.js';
 import { MAX_PROMPT_LENGTH, PROMPTS_GROUP, handlePromptList, promptsForm } from './promptList.js';
 import { latestVoiceNoteBy, sendDuePrompts } from './prompts.js';
 import { buildExport } from './export.js';
 import { resetPilot } from './reset.js';
 import { prepareServer } from './setup.js';
-import { numberSettingProblem, parseInterests, type NumberSetting, type Settings } from './settings.js';
+import { MAX_TEXT_SETTING, numberSettingProblem, parseInterests, type NumberSetting, type Settings } from './settings.js';
 import { buildDigest, notifyStaff, podLabel, splitMessage } from './staff.js';
 import { formatDuration } from './voice.js';
 
@@ -55,9 +55,13 @@ const NUMBER_OPTIONS: { option: string; setting: NumberSetting; description: str
   { option: 'pods_open_at', setting: 'podsOpenAt', description: 'Sign-ups needed before the first pods open' },
   { option: 'pod_starts_at', setting: 'podStartsAt', description: 'After that, people needed waiting to start a pod, which then fills' },
   { option: 'note_cap_seconds', setting: 'noteCapSeconds', description: 'Longest voice note, in seconds' },
+  { option: 'notes_in_a_row', setting: 'notesInARow', description: 'Voice notes one person can send in a row; 0 for no limit' },
+  { option: 'cooldown_minutes', setting: 'cooldownMinutes', description: 'Minutes they then wait, unless someone else speaks first' },
+  { option: 'prompt_hour_utc', setting: 'promptHourUtc', description: 'Hour the daily prompt goes out, 0 to 23, UTC' },
   { option: 'digest_hour_utc', setting: 'digestHourUtc', description: 'Hour of the daily digest, 0 to 23, UTC' },
 ];
 
+const MAX_EXAMPLE_LENGTH = 300;
 const HOST_GROUP = 'host';
 // What staff are told when they try to treat the host as a member.
 const IS_HOST = (nickname: string | null) => `**${nickname}** is the host, not a member. \`/pilot host off\` takes them out of every pod.`;
@@ -89,7 +93,7 @@ export const pilotCommand = (() => {
     sub.setName('open-pods').setDescription('Try now to match the people waiting into pods. This normally happens by itself'),
   );
   command.addSubcommand((sub) => {
-    sub.setName('set').setDescription('Change pod size, the launch number, when a new pod starts, the voice note limit or the digest hour');
+    sub.setName('set').setDescription('Change the numbers the pilot runs on: pod sizes, voice note limits, and the daily hours');
     for (const { option, description } of NUMBER_OPTIONS) {
       sub.addIntegerOption((builder) => builder.setName(option).setDescription(description));
     }
@@ -133,6 +137,9 @@ export const pilotCommand = (() => {
           .setName('add')
           .setDescription('Add to the daily prompt list. Leave text empty to paste several at once, one on each line')
           .addStringOption((option) => option.setName('text').setDescription('One prompt').setMaxLength(MAX_PROMPT_LENGTH))
+          .addStringOption((option) =>
+            option.setName('example').setDescription('An example answer, shown under the prompt').setMaxLength(MAX_EXAMPLE_LENGTH),
+          )
           .addIntegerOption((option) =>
             option.setName('position').setDescription('Where in the list it goes; leave empty for the end').setMinValue(1),
           ),
@@ -155,8 +162,18 @@ export const pilotCommand = (() => {
           .setName('edit')
           .setDescription('Change the wording of a prompt on the daily list')
           .addIntegerOption(position('number', 'The number of the prompt'))
-          .addStringOption((option) => option.setName('text').setDescription('The new wording').setMaxLength(MAX_PROMPT_LENGTH).setRequired(true)),
+          .addStringOption((option) => option.setName('text').setDescription('The new wording').setMaxLength(MAX_PROMPT_LENGTH).setRequired(true))
+          .addStringOption((option) =>
+            option.setName('example').setDescription('A new example answer; leave empty to keep the one it has').setMaxLength(MAX_EXAMPLE_LENGTH),
+          ),
       ),
+  );
+  command.addSubcommand((sub) =>
+    sub
+      .setName('hello')
+      .setDescription('Change what people are asked to say in the voice note that completes their sign-up')
+      .addStringOption((option) => option.setName('text').setDescription('What to say, such as: your name and a food you love').setMaxLength(MAX_TEXT_SETTING))
+      .addStringOption((option) => option.setName('example').setDescription('An example answer, shown with it').setMaxLength(MAX_TEXT_SETTING)),
   );
   command.addSubcommandGroup((group) =>
     group
@@ -166,7 +183,10 @@ export const pilotCommand = (() => {
         sub
           .setName('on')
           .setDescription('Put one of the team in every pod as an extra voice. Pods see an ordinary pod-mate')
-          .addUserOption((option) => option.setName('user').setDescription('Who hosts').setRequired(true)),
+          .addUserOption((option) => option.setName('user').setDescription('Who hosts').setRequired(true))
+          .addStringOption((option) =>
+            option.setName('name').setDescription('The first name pods know them by; left out, a made-up one is used').setMaxLength(20),
+          ),
       )
       .addSubcommand((sub) => sub.setName('off').setDescription('Take the host out of every pod and delete their rooms')),
   );
@@ -264,7 +284,12 @@ function describeSettings(settings: Settings): string {
       ? `After that, a new pod starts with: ${settings.podStartsAt} people waiting, and fills to ${settings.podSize}`
       : 'After that, a new pod starts with: a full pod of people waiting',
     `Voice note limit: ${formatDuration(settings.noteCapSeconds)}`,
+    settings.notesInARow > 0
+      ? `Voice notes in a row: ${settings.notesInARow}, then a wait of ${settings.cooldownMinutes} minutes unless someone else speaks`
+      : 'Voice notes in a row: no limit',
+    `Daily prompt: ${settings.promptHourUtc}:00 UTC`,
     `Daily digest: ${settings.digestHourUtc}:00 UTC`,
+    `Hello at sign-up: ${settings.helloPrompt} For example: “${settings.helloExample}”`,
     `Interests: ${settings.interests.join(', ')}`,
   ].join('\n');
 }
@@ -309,6 +334,14 @@ async function handleHost(interaction: ChatInputCommandInteraction<'cached'>, db
       allowedMentions: { parse: [] },
     });
     return;
+  }
+  const name = interaction.options.getString('name')?.trim();
+  if (name) {
+    const problem = await nameHost(guild, db, user.id, name);
+    if (problem) {
+      await interaction.editReply(`${problem} Nothing was changed.`);
+      return;
+    }
   }
   const started = await oneAtATime(guild.id, () => startHosting(guild, db, user.id));
   if (!started) {
@@ -422,6 +455,7 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
       await interaction.editReply(
         `Opened ${result.opened.length} pod(s). ${result.waiting} people are still waiting.\n${describeOpened(result.opened)}`,
       );
+      await shareHellos(guild, db, result.opened);
       return;
     }
 
@@ -445,6 +479,20 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
       await interaction.editReply(`Saved.\n${describeSettings({ ...settings, ...changes })}`);
       // A lower launch number or pod size can mean pods are due to open now.
       await settlePods(guild, db);
+      return;
+    }
+
+    case 'hello': {
+      const text = interaction.options.getString('text')?.trim();
+      const example = interaction.options.getString('example')?.trim();
+      if (!text && !example) {
+        await interaction.editReply(`People are asked: ${settings.helloPrompt}\nFor example: “${settings.helloExample}”\nGive \`text\`, \`example\` or both to change it.`);
+        return;
+      }
+      const changes = { ...(text ? { helloPrompt: text } : {}), ...(example ? { helloExample: example } : {}) };
+      await saveSettings(db, guild.id, changes);
+      const now = { ...settings, ...changes };
+      await interaction.editReply(`Saved. People signing up from now on are asked: ${now.helloPrompt}\nFor example: “${now.helloExample}”`);
       return;
     }
 

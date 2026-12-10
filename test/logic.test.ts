@@ -116,6 +116,7 @@ const mate = (memberId: number, nickname: string, lastNoteAt: Date | null): PodM
   cardMessageId: null,
   lastNoteAt,
   host: false,
+  hasHello: false,
 });
 
 test('the pod card names everyone, marks the viewer and shows when each last spoke', () => {
@@ -264,7 +265,7 @@ test('a waiting room gives no numbers, before or after the first pods open', () 
 test('someone moved out for going quiet is told why and how to come back', () => {
   const quiet = { nickname: 'Quiet Maple', inactive: true } as Member;
   const shown = renderWaiting(quiet, true);
-  assert.match(shown, /moved here after 5 days without a voice note/);
+  assert.match(shown, /moved here after 3 days without a voice note/);
   assert.match(shown, /Press \*\*I’m back\*\*/);
 });
 
@@ -309,7 +310,9 @@ test('/help lists every staff command with what it does, in messages Discord wil
       assert.ok(listed.description.length <= 100, `${name}: Discord allows 100 characters`);
     }
   }
-  assert.match(help, /`\/pilot prompts add \[text\] \[position\]` · /);
+  assert.match(help, /`\/pilot prompts add \[text\] \[example\] \[position\]` · /);
+  assert.match(help, /`\/pilot host on user \[name\]` · /);
+  assert.match(help, /`\/pilot hello \[text\] \[example\]` · /);
   assert.match(help, /`\/pilot prompts move from to` · /);
   // Options that must be given are shown plainly, and ones that can be left out in brackets.
   assert.match(help, /`\/pilot remove nickname \[from_server\]` · /);

@@ -12,10 +12,23 @@ export interface Settings {
   podStartsAt: number;
   /** Longest voice note the bot passes on, in seconds. */
   noteCapSeconds: number;
+  /**
+   * How many voice notes one person can send in a row. The next is held back until someone
+   * else in the pod has spoken, or `cooldownMinutes` have passed since their last. 0 means no limit.
+   */
+  notesInARow: number;
+  /** How long someone who has reached `notesInARow` waits, in minutes, if nobody else speaks. */
+  cooldownMinutes: number;
+  /** Hour of the day, UTC, when every pod gets its next prompt from the daily list. */
+  promptHourUtc: number;
   /** Hour of the day, UTC, when the daily digest is posted. */
   digestHourUtc: number;
   /** The interests offered on the sign-up form. */
   interests: string[];
+  /** What a person is asked to say in the voice note that completes their sign-up. */
+  helloPrompt: string;
+  /** An example answer to it, shown with it. */
+  helloExample: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -23,6 +36,9 @@ export const DEFAULT_SETTINGS: Settings = {
   podsOpenAt: 30,
   podStartsAt: 2,
   noteCapSeconds: 60,
+  notesInARow: 2,
+  cooldownMinutes: 30,
+  promptHourUtc: 15,
   digestHourUtc: 14,
   interests: [
     'Music',
@@ -38,6 +54,8 @@ export const DEFAULT_SETTINGS: Settings = {
     'Tech',
     'Pets',
   ],
+  helloPrompt: 'Tell your pod your name, where you are from, and a food you love.',
+  helloExample: 'Hi, I’m Margaret, I’m from Melbourne and I love pizza.',
 };
 
 export const AGE_BANDS = ['18-24', '25-34', '35-44', '45-54', '55-64', '65+'] as const;
@@ -50,8 +68,16 @@ const LIMITS = {
   podsOpenAt: { min: 2, max: 500 },
   podStartsAt: { min: 2, max: 10 },
   noteCapSeconds: { min: 5, max: 1200 },
+  notesInARow: { min: 0, max: 20 },
+  cooldownMinutes: { min: 1, max: 1440 },
+  promptHourUtc: { min: 0, max: 23 },
   digestHourUtc: { min: 0, max: 23 },
 } as const;
+
+/** The settings that are a line of text. */
+export const TEXT_SETTINGS = ['helloPrompt', 'helloExample'] as const;
+export type TextSetting = (typeof TEXT_SETTINGS)[number];
+export const MAX_TEXT_SETTING = 300;
 
 export type NumberSetting = keyof typeof LIMITS;
 // A Discord select menu holds at most 25 options.
@@ -94,6 +120,10 @@ export function mergeSettings(overrides: unknown): Settings {
   for (const key of Object.keys(LIMITS) as NumberSetting[]) {
     const value = saved[key];
     if (typeof value === 'number' && numberSettingProblem(key, value) === null) settings[key] = value;
+  }
+  for (const key of TEXT_SETTINGS) {
+    const value = saved[key];
+    if (typeof value === 'string' && value.trim() && value.length <= MAX_TEXT_SETTING) settings[key] = value.trim();
   }
   if (Array.isArray(saved.interests) && saved.interests.every((item) => typeof item === 'string')) {
     const parsed = parseInterests(saved.interests.join(','));

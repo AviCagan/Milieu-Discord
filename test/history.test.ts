@@ -6,6 +6,8 @@ import { EARLIER_NOTES } from '../src/history.js';
 import { catchHostUp, startHosting } from '../src/host.js';
 import { handleLeave } from '../src/members.js';
 import { addToPromptList } from '../src/promptList.js';
+import { nextPromptTime, sendDailyPrompts } from '../src/prompts.js';
+import { DEFAULT_SETTINGS } from '../src/settings.js';
 import { handleRoomMessage } from '../src/relay.js';
 import { testDb } from './helpers/db.js';
 import { FakeServer, type FakeRoom } from './helpers/discord.js';
@@ -44,7 +46,7 @@ const voices = (room: FakeRoom) => room.visible.flatMap((post) => (post.via ? [p
 
 before(async () => {
   db = await testDb();
-  stage = await setUp(server, db, { podSize: 4, podsOpenAt: 2 });
+  stage = await setUp(server, db, { podSize: 4, podsOpenAt: 2, notesInARow: 0 });
   for (const userId of Object.keys(NAMES)) server.join(userId);
   server.join('nuri', { admin: true });
   await addToPromptList(db, server.id, ['What made you smile today?'], null, 'admin', new Date());
@@ -57,6 +59,8 @@ test('someone who joins a pod that is already talking is played what it said, in
   await speak('a');
   await speak('b');
   await speak('a');
+  // The pod has also had a prompt from the daily list.
+  await sendDailyPrompts(guild, db, nextPromptTime(new Date(), DEFAULT_SETTINGS.promptHourUtc));
   const before = heard(await podRoomOf(stage, 'a'));
 
   await join('c');
@@ -72,7 +76,7 @@ test('someone who joins a pod that is already talking is played what it said, in
   assert.deepEqual(posts.slice(heading + 1, heading + 4), ['note', 'note', 'note']);
   assert.equal(
     lastPost(room),
-    '<@c> **Welcome to your pod.** You are joining a pod that is already talking: the voice notes above are what it said before you joined. ' +
+    '<@c> **Welcome to your pod.** You are joining a pod that is already talking. The voice notes above are what it said before you joined. ' +
       'Say hello with a voice note: who are you, and what made you want to join?\n**The pod’s latest prompt:** What made you smile today?',
   );
 

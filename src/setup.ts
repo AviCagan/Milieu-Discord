@@ -28,6 +28,30 @@ async function ensureFrontChannels(guild: Guild, db: Db): Promise<{ intakeId: st
   return { intakeId: made.intake.id, aboutId: made.about.id, created: true };
 }
 
+// How far back in the sign-up channel to look for the bot's own sign-up message.
+const RECENT_MESSAGES = 50;
+
+/**
+ * Bring the sign-up message in the shared channel up to date with the bot's current wording,
+ * which changes when sign-up does. Whatever staff wrote under it is left alone. Returns
+ * whether anything was changed.
+ */
+export async function refreshIntakeMessage(guild: Guild, db: Db): Promise<boolean> {
+  const channel = await fetchRoom(guild, (await getGuildSettings(db, guild.id)).intakeChannelId);
+  if (!channel) return false;
+  const current = intakeMessage();
+  const recent = await channel.messages.fetch({ limit: RECENT_MESSAGES }).catch(() => null);
+  if (!recent) return false;
+  const mine = [...recent.values()].find((message) => message.author.id === guild.client.user.id && message.content.startsWith('**Join a pod.**'));
+  if (!mine) {
+    await channel.send(current);
+    return true;
+  }
+  if (mine.content === current.content) return false;
+  await channel.messages.edit(mine.id, { content: current.content ?? '', components: current.components ?? [] });
+  return true;
+}
+
 /** Make sure the staff-only reports channel exists, and return its id. */
 async function ensureReportsChannel(guild: Guild, db: Db): Promise<string> {
   const saved = await fetchRoom(guild, (await getGuildSettings(db, guild.id)).reportsChannelId);
@@ -44,6 +68,7 @@ async function ensureReportsChannel(guild: Guild, db: Db): Promise<string> {
 /** Everything a server needs before people can sign up: the shared channels, the reports channel and the inactive role. */
 export async function prepareServer(guild: Guild, db: Db): Promise<Prepared> {
   const front = await ensureFrontChannels(guild, db);
+  if (!front.created) await refreshIntakeMessage(guild, db);
   const reportsId = await ensureReportsChannel(guild, db);
   await inactiveRoleId(guild, db);
   return { intakeId: front.intakeId, aboutId: front.aboutId, frontCreated: front.created, reportsId };

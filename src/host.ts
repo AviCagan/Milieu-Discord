@@ -18,7 +18,7 @@ import {
   type Member,
 } from './db/store.js';
 import { replayEarlierNotes } from './history.js';
-import { AVATAR_COUNT, pickOffers } from './nicknames.js';
+import { AVATAR_COUNT, cleanName, pickOffers } from './nicknames.js';
 import { pinging } from './notify.js';
 import { refreshPodCards } from './podCard.js';
 import { podTitle } from './podNames.js';
@@ -125,6 +125,25 @@ export async function clearHostRooms(guild: Guild, db: Db): Promise<void> {
     forgetWebhook(roomId);
     await deleteRoom(guild, roomId);
   }
+}
+
+/**
+ * Give the person who hosts, or is about to, the name pods know them by. Members go by first
+ * names, so a host who is to pass as one of them needs one too. Returns why the name cannot be
+ * used, or null once it is theirs.
+ */
+export async function nameHost(guild: Guild, db: Db, userId: string, raw: string): Promise<string | null> {
+  const account = await guild.members.fetch(userId).catch(() => null);
+  const name = cleanName(raw, account?.user?.username ? [account.user.username] : []);
+  if ('problem' in name) return name.problem;
+  const member = await ensureMember(db, guild.id, userId);
+  if (!(await makeHost(db, member, name.nickname, member.avatar ?? Math.floor(Math.random() * AVATAR_COUNT)))) {
+    return `Someone here already goes by **${name.nickname}**.`;
+  }
+  // A host who is already in pods is renamed on each pod's card.
+  const { settings } = await getGuildSettings(db, guild.id);
+  for (const seat of await hostSeats(db, guild.id)) await refreshPodCards(guild, db, seat.podId, settings.noteCapSeconds);
+  return null;
 }
 
 /**

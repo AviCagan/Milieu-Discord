@@ -11,19 +11,24 @@ import type { Db } from './db/client.js';
 import {
   blockedWith,
   getGuildSettings,
+  helloRooms,
   hostSeatByRoom,
   hostSeats,
   memberByRoom,
   noteSender,
+  noteStreak,
   openSeat,
   otherCopies,
   podRoster,
   recordNote,
   recordedMessages,
+  setHello,
   signedUpMembers,
+  type Member,
   type NoteCopy,
 } from './db/store.js';
 import { memberSpoke } from './habit.js';
+import { finishSignUp, owesHello } from './intake.js';
 import { refreshPodCards } from './podCard.js';
 import { avatarUrl } from './nicknames.js';
 import { fetchRoom } from './rooms.js';
@@ -117,26 +122,30 @@ async function handleMemberRoomMessage(message: Message<true>, db: Db): Promise<
 
   // Discord can deliver a message late, after the catch-up pass has dealt with it. A note is passed on once.
   if (await noteSender(db, message.id)) return;
+  // Their hello stays in their room. It is played to their pod when they join, not from here.
+  if (member.hello?.messageId === message.id) return;
 
+  const info = noteInfo(message);
+  const { settings } = await getGuildSettings(db, message.guildId);
+  const tooLong = info !== null && exceedsCap(info.durationSeconds, settings.noteCapSeconds);
   const seat = hosting ?? (await openSeat(db, member.id));
+
+  // Not in a pod yet: the only voice note that belongs here is their hello.
+  if (!seat && (owesHello(member) || (member.signedUp && !member.removed))) {
+    await takeHello(message, db, member, info, tooLong ? settings.noteCapSeconds : null);
+    return;
+  }
   if (!seat || member.nickname === null || member.avatar === null) {
     await remove(message, db);
-    await notice(
-      message,
-      member.signedUp
-        ? 'Your pod has not opened yet. Voice notes will work here as soon as it does.'
-        : 'Press **Get started** above to sign up first.',
-    );
+    await notice(message, 'Press **Get started** above to sign up first.');
     return;
   }
 
-  const info = noteInfo(message);
   if (!info) {
     await notice(message, 'That note arrived without its audio details, so it was not passed on. Please try again.');
     return;
   }
-  const { settings } = await getGuildSettings(db, message.guildId);
-  if (exceedsCap(info.durationSeconds, settings.noteCapSeconds)) {
+  if (tooLong) {
     await remove(message, db);
     await notice(
       message,
@@ -144,6 +153,23 @@ async function handleMemberRoomMessage(message: Message<true>, db: Db): Promise<
         `${formatDuration(settings.noteCapSeconds)}, so it was not passed on.`,
     );
     return;
+  }
+
+  // Nobody fills the room on their own: after so many notes in a row, the next waits until
+  // someone else has spoken or a while has passed. The host, who is there to get a pod going, is exempt.
+  if (!hosting && settings.notesInARow > 0) {
+    const streak = await noteStreak(db, seat.podId, member.id, member.hello?.noteId ?? null);
+    const waitMs = settings.cooldownMinutes * 60_000 - (message.createdTimestamp - (streak.lastAt?.getTime() ?? 0));
+    if (streak.count >= settings.notesInARow && waitMs > 0) {
+      await remove(message, db);
+      const minutes = Math.ceil(waitMs / 60_000);
+      await notice(
+        message,
+        `That is ${streak.count} voice notes in a row from you, so this one was not passed on. Give your pod a chance to reply: ` +
+          `you can send another once someone else has spoken, or in ${minutes} minute${minutes === 1 ? '' : 's'}.`,
+      );
+      return;
+    }
   }
 
   const roster = await podRoster(db, seat.podId);
@@ -198,6 +224,46 @@ async function handleMemberRoomMessage(message: Message<true>, db: Db): Promise<
 }
 
 /**
+ * A voice note from someone who is not in a pod. If they owe their hello, this is it, and
+ * their sign-up is complete. If they are already signed up and waiting, it replaces the hello
+ * they recorded before. `capSeconds` is set when the note is over the limit.
+ */
+async function takeHello(
+  message: Message<true>,
+  db: Db,
+  member: Member,
+  info: ReturnType<typeof noteInfo>,
+  capSeconds: number | null,
+): Promise<void> {
+  if (!info) {
+    await notice(message, 'That note arrived without its audio details. Please record it again.');
+    return;
+  }
+  if (capSeconds !== null) {
+    await remove(message, db);
+    await notice(message, `That note was ${formatDuration(info.durationSeconds)}. Keep your hello under ${formatDuration(capSeconds)} and record it again.`);
+    return;
+  }
+  const hello = { channelId: message.channelId, messageId: message.id, seconds: info.durationSeconds };
+  if (member.signedUp) {
+    // Recorded again while waiting: the newer one is kept, and the older one goes from the room.
+    await setHello(db, member.id, hello);
+    if (member.hello && member.hello.messageId !== message.id) {
+      await message.channel.messages.delete(member.hello.messageId).catch(() => undefined);
+    }
+    await notice(
+      message,
+      member.hello ? 'Your hello has been replaced with this one. Your pod hears it when you join.' : 'Thanks. Your pod hears this when you join.',
+    );
+    return;
+  }
+  if (!(await finishSignUp(message.guild, db, member, hello))) {
+    await remove(message, db);
+    await notice(message, 'Someone else has just taken your name. Press **Get started** above to choose another, then record your hello again.');
+  }
+}
+
+/**
  * Deal with anything in members' rooms that the bot did not handle when it was posted, because
  * it was restarting or something failed at that moment. Typed messages are removed, and a
  * voice note that was never passed on is passed on now. Run at start-up and then regularly.
@@ -208,6 +274,8 @@ export async function catchUpRooms(guild: Guild, db: Db, now: Date): Promise<voi
     ...(await signedUpMembers(db, guild.id)).map((member) => member.roomChannelId),
     ...(await hostSeats(db, guild.id)).map((seat) => seat.roomChannelId),
   ];
+  // Someone who recorded their hello while the bot was away is signed up by this pass too.
+  roomIds.push(...(await helloRooms(db, guild.id)));
   for (const roomId of roomIds) {
     const room = await fetchRoom(guild, roomId);
     const recent = await room?.messages.fetch({ limit: CATCH_UP_MESSAGES }).catch(() => null);

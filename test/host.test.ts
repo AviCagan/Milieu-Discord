@@ -25,7 +25,8 @@ import { clearHostRooms, startHosting } from '../src/host.js';
 import { handleLeave, renameMember, resetPodRoom, syncRooms } from '../src/members.js';
 import { settlePods } from '../src/placement.js';
 import { addToPromptList } from '../src/promptList.js';
-import { sendDailyPrompts } from '../src/prompts.js';
+import { nextPromptTime, sendDailyPrompts } from '../src/prompts.js';
+import { DEFAULT_SETTINGS } from '../src/settings.js';
 import { handleRoomMessage } from '../src/relay.js';
 import { REPORT_ACT_PREFIX, handleReportAction } from '../src/reports.js';
 import { resetPilot } from '../src/reset.js';
@@ -97,7 +98,7 @@ async function pilotHost(subcommand: 'on' | 'off', userId?: string): Promise<str
 
 before(async () => {
   db = await testDb();
-  stage = await setUp(server, db, { podSize: 3, podsOpenAt: 3, podStartsAt: 3 });
+  stage = await setUp(server, db, { podSize: 3, podsOpenAt: 3, podStartsAt: 3, notesInARow: 0 });
   for (const userId of Object.keys(NAMES)) server.join(userId);
   server.join('admin', { admin: true });
   server.join('nuri', { admin: true });
@@ -209,7 +210,7 @@ test('a freed seat still goes to someone waiting, and a daily prompt reaches the
   assert.match(lastPost(await hostRoom(podA)), /\*\*Fern Otter\*\* has joined your pod\./);
 
   await addToPromptList(db, server.id, ['What made you smile today?'], null, 'admin', new Date());
-  await sendDailyPrompts(guild, db, new Date());
+  await sendDailyPrompts(guild, db, nextPromptTime(new Date(), DEFAULT_SETTINGS.promptHourUtc));
   assert.equal(lastPost(await podRoomOf(stage, 'a')), '<@a> **Today’s prompt:** What made you smile today?');
   assert.equal(lastPost(await hostRoom(podA)), '**Today’s prompt:** What made you smile today?');
 });

@@ -2,6 +2,14 @@ import type { AgeRecipe, GenderRecipe, PlannedPod } from '../matching.js';
 import { mergeSettings, type Gender, type Settings } from '../settings.js';
 import type { Db, Row } from './client.js';
 
+/** Where a person's sign-up voice note is, how long it is, and the note it became when it was last played to a pod. */
+export interface Hello {
+  channelId: string;
+  messageId: string;
+  seconds: number;
+  noteId: number | null;
+}
+
 export interface Member {
   id: number;
   guildId: string;
@@ -26,6 +34,8 @@ export interface Member {
   removals: number;
   /** The member of staff who sits in every pod under this nickname. They hold no ordinary seat. */
   host: boolean;
+  /** The voice note they recorded to finish signing up, which each pod they join is played. */
+  hello: Hello | null;
   /**
    * The nicknames offered to them while they sign up, one list per round. The last is the one
    * they are choosing from; it is empty once they have signed up.
@@ -50,6 +60,10 @@ interface MemberRow extends Row {
   removed_at: Date | null;
   removals: number;
   host: boolean;
+  hello_channel_id: string | null;
+  hello_message_id: string | null;
+  hello_seconds: number | null;
+  hello_note_id: number | null;
   nickname_offers: unknown;
 }
 
@@ -70,6 +84,10 @@ const toMember = (row: MemberRow): Member => ({
   removed: row.removed_at !== null,
   removals: row.removals,
   host: row.host,
+  hello:
+    row.hello_channel_id && row.hello_message_id
+      ? { channelId: row.hello_channel_id, messageId: row.hello_message_id, seconds: Number(row.hello_seconds ?? 0), noteId: row.hello_note_id }
+      : null,
   nicknameOffers: Array.isArray(row.nickname_offers)
     ? row.nickname_offers.filter((round): round is string[] => Array.isArray(round) && round.every((name) => typeof name === 'string'))
     : [],
@@ -218,6 +236,16 @@ export async function setDesk(db: Db, memberId: number, channelId: string | null
   await db.query('update members set desk_channel_id = $2 where id = $1', [memberId, channelId]);
 }
 
+/** The rooms of people who have done everything but record the hello that completes their sign-up. */
+export async function helloRooms(db: Db, guildId: string): Promise<string[]> {
+  const rows = await db.query<{ room_channel_id: string }>(
+    `select room_channel_id from members
+     where guild_id = $1 and signed_up_at is null and room_channel_id is not null and left_at is null and removed_at is null and not host`,
+    [guildId],
+  );
+  return rows.map((row) => row.room_channel_id);
+}
+
 /** Everyone who has signed up and is still in the server, for putting their rooms back if any are missing. */
 export async function signedUpMembers(db: Db, guildId: string): Promise<Member[]> {
   const rows = await db.query<MemberRow>(
@@ -303,6 +331,19 @@ export async function setNickname(db: Db, member: Member, nickname: string): Pro
     [member.id, member.guildId, nickname],
   );
   return rows.length === 1;
+}
+
+/** Keep where a person's sign-up voice note is. A new recording replaces the one before. */
+export async function setHello(db: Db, memberId: number, hello: { channelId: string; messageId: string; seconds: number }): Promise<void> {
+  await db.query(
+    'update members set hello_channel_id = $2, hello_message_id = $3, hello_seconds = $4, hello_note_id = null where id = $1',
+    [memberId, hello.channelId, hello.messageId, hello.seconds],
+  );
+}
+
+/** The note a person's hello became when it was played to their pod, so its audio can be found again later. */
+export async function setHelloNote(db: Db, memberId: number, noteId: number): Promise<void> {
+  await db.query('update members set hello_note_id = $2 where id = $1', [memberId, noteId]);
 }
 
 export async function setAvatar(db: Db, memberId: number, avatar: number): Promise<void> {
@@ -495,6 +536,8 @@ export interface PodMate {
   lastNoteAt: Date | null;
   /** The host's extra seat. `roomChannelId` is then the host's room for this pod. */
   host: boolean;
+  /** Whether they recorded a hello when they signed up, which a pod they join is played. */
+  hasHello: boolean;
 }
 
 export async function podRoster(db: Db, podId: number): Promise<PodMate[]> {
@@ -510,10 +553,12 @@ export async function podRoster(db: Db, podId: number): Promise<PodMate[]> {
     card_message_id: string | null;
     last_note_at: Date | string | null;
     host: boolean;
+    has_hello: boolean;
   }>(
     `select s.id as seat_id, m.id as member_id, m.user_id, m.nickname, m.avatar,
        coalesce(s.room_channel_id, m.room_channel_id) as room_channel_id,
        m.desk_channel_id, m.waiting_message_id, s.card_message_id, s.host,
+       m.hello_message_id is not null as has_hello,
        (select max(n.sent_at) from notes n where n.seat_id = s.id) as last_note_at
      from seats s join members m on m.id = s.member_id
      where s.pod_id = $1 and s.left_at is null
@@ -532,6 +577,7 @@ export async function podRoster(db: Db, podId: number): Promise<PodMate[]> {
     cardMessageId: row.card_message_id,
     lastNoteAt: row.last_note_at === null ? null : new Date(row.last_note_at),
     host: row.host,
+    hasHello: row.has_hello,
   }));
 }
 
@@ -549,14 +595,23 @@ export interface NoteCopy {
 /** One row per voice note, plus where each copy of it lives (the sender's original included). */
 export async function recordNote(
   db: Db,
-  note: { podId: number; seatId: number; memberId: number; seconds: number; failed: number; sentAt: Date },
+  note: {
+    podId: number;
+    seatId: number;
+    memberId: number;
+    seconds: number;
+    failed: number;
+    sentAt: Date;
+    /** How many pod-mates it reached. Left out, it is every copy but the first, which is the sender's own. */
+    delivered?: number;
+  },
   copies: NoteCopy[],
-): Promise<void> {
-  await db.transaction(async (tx) => {
+): Promise<number> {
+  return db.transaction(async (tx) => {
     const [row] = await tx.query<{ id: number }>(
       `insert into notes (pod_id, seat_id, member_id, seconds, delivered, failed, sent_at)
        values ($1, $2, $3, $4, $5, $6, $7) returning id`,
-      [note.podId, note.seatId, note.memberId, note.seconds, copies.length - 1, note.failed, note.sentAt],
+      [note.podId, note.seatId, note.memberId, note.seconds, note.delivered ?? copies.length - 1, note.failed, note.sentAt],
     );
     if (!row) throw new Error('Could not record the note.');
     for (const copy of copies) {
@@ -566,7 +621,38 @@ export async function recordNote(
         copy.channelId,
       ]);
     }
+    return row.id;
   });
+}
+
+/** Every place a copy of this note lives. */
+export async function copiesOf(db: Db, noteId: number): Promise<NoteCopy[]> {
+  const rows = await db.query<{ channel_id: string; message_id: string }>(
+    'select channel_id, message_id from note_copies where note_id = $1',
+    [noteId],
+  );
+  return rows.map((row) => ({ channelId: row.channel_id, messageId: row.message_id }));
+}
+
+/**
+ * How many voice notes this member has sent in a row in their pod, with nobody else speaking
+ * in between, and when the last of them was. Their hello, which the bot played to the pod for
+ * them, is not counted.
+ */
+export async function noteStreak(
+  db: Db,
+  podId: number,
+  memberId: number,
+  helloNoteId: number | null,
+): Promise<{ count: number; lastAt: Date | null }> {
+  const [row] = await db.query<{ streak: number; last_at: Date | string | null }>(
+    `select count(*)::int as streak, max(n.sent_at) as last_at from notes n
+     where n.pod_id = $1 and n.member_id = $2 and n.id <> $3
+       and n.sent_at > coalesce(
+         (select max(o.sent_at) from notes o where o.pod_id = $1 and o.member_id <> $2), '-infinity'::timestamptz)`,
+    [podId, memberId, helloNoteId ?? 0],
+  );
+  return { count: row?.streak ?? 0, lastAt: row?.last_at ? new Date(row.last_at) : null };
 }
 
 /** A voice note sent in a pod before someone joined it, and every place a copy of it lives. */
@@ -1037,12 +1123,20 @@ export interface DailyPrompt {
   id: number;
   position: number;
   body: string;
+  /** An example answer shown with the prompt, if staff gave one. */
+  example: string | null;
+}
+
+/** A prompt as staff add it. */
+export interface NewPrompt {
+  body: string;
+  example: string | null;
 }
 
 /** The list, in the order pods get it. */
 export async function dailyPrompts(db: Db, guildId: string): Promise<DailyPrompt[]> {
-  return db.query<{ id: number; position: number; body: string }>(
-    'select id, position, body from daily_prompts where guild_id = $1 and removed_at is null order by position, id',
+  return db.query<{ id: number; position: number; body: string; example: string | null }>(
+    'select id, position, body, example from daily_prompts where guild_id = $1 and removed_at is null order by position, id',
     [guildId],
   );
 }
@@ -1061,7 +1155,7 @@ async function saveOrder(tx: Db, ordered: { id: number }[]): Promise<void> {
 export async function addDailyPrompts(
   db: Db,
   guildId: string,
-  bodies: string[],
+  prompts: NewPrompt[],
   position: number | null,
   createdBy: string,
 ): Promise<number> {
@@ -1069,10 +1163,10 @@ export async function addDailyPrompts(
     const list: { id: number }[] = await dailyPrompts(tx, guildId);
     const at = Math.min(Math.max(position ?? list.length + 1, 1), list.length + 1);
     const added: { id: number }[] = [];
-    for (const body of bodies) {
+    for (const prompt of prompts) {
       const [row] = await tx.query<{ id: number }>(
-        'insert into daily_prompts (guild_id, body, position, created_by) values ($1, $2, 0, $3) returning id',
-        [guildId, body, createdBy],
+        'insert into daily_prompts (guild_id, body, example, position, created_by) values ($1, $2, $3, 0, $4) returning id',
+        [guildId, prompt.body, prompt.example, createdBy],
       );
       if (!row) throw new Error('Could not save the prompt.');
       added.push(row);
@@ -1112,18 +1206,31 @@ export async function removeDailyPrompt(db: Db, guildId: string, position: numbe
   });
 }
 
-/** Change the wording of the prompt at this position. Returns it as it was. Pods that have had it are not sent it again. */
-export async function editDailyPrompt(db: Db, guildId: string, position: number, body: string): Promise<DailyPrompt | undefined> {
+/**
+ * Change the wording of the prompt at this position, and its example if one is given (null
+ * takes the example away). Returns it as it was. Pods that have had it are not sent it again.
+ */
+export async function editDailyPrompt(
+  db: Db,
+  guildId: string,
+  position: number,
+  body: string,
+  example?: string | null,
+): Promise<DailyPrompt | undefined> {
   const before = (await dailyPrompts(db, guildId))[position - 1];
   if (!before) return undefined;
-  await db.query('update daily_prompts set body = $2 where id = $1', [before.id, body]);
+  await db.query('update daily_prompts set body = $2, example = $3 where id = $1', [
+    before.id,
+    body,
+    example === undefined ? before.example : example,
+  ]);
   return before;
 }
 
 /** The first prompt on the list that this pod has not had. */
 export async function nextDailyPrompt(db: Db, guildId: string, podId: number): Promise<DailyPrompt | undefined> {
-  const [row] = await db.query<{ id: number; position: number; body: string }>(
-    `select d.id, d.position, d.body from daily_prompts d
+  const [row] = await db.query<{ id: number; position: number; body: string; example: string | null }>(
+    `select d.id, d.position, d.body, d.example from daily_prompts d
      where d.guild_id = $1 and d.removed_at is null
        and not exists (select 1 from pod_prompts pp where pp.pod_id = $2 and pp.prompt_id = d.id)
      order by d.position, d.id limit 1`,
@@ -1133,15 +1240,16 @@ export async function nextDailyPrompt(db: Db, guildId: string, podId: number): P
 }
 
 /**
- * Open pods with someone in them that are due a prompt: there is one on the list they have
- * not had, and they have been sent none since `since`.
+ * Open pods with someone in them that are due a prompt: they were open before `since`, the
+ * time the day's prompt goes out, there is a prompt on the list they have not had, and they
+ * have been sent none since then.
  */
 export async function podsDueDailyPrompt(db: Db, guildId: string, since: Date): Promise<number[]> {
   const rows = await db.query<{ id: number }>(
     `select p.id from pods p
-     where p.guild_id = $1 and p.closed_at is null
+     where p.guild_id = $1 and p.closed_at is null and p.opened_at < $2
        and exists (select 1 from seats s where s.pod_id = p.id and s.left_at is null and not s.host)
-       and not exists (select 1 from pod_prompts pp where pp.pod_id = p.id and pp.sent_at > $2)
+       and not exists (select 1 from pod_prompts pp where pp.pod_id = p.id and pp.sent_at >= $2)
        and exists (
          select 1 from daily_prompts d
          where d.guild_id = p.guild_id and d.removed_at is null
@@ -1161,7 +1269,7 @@ export async function claimDailyPrompt(db: Db, podId: number, promptId: number, 
   const rows = await db.query(
     `insert into pod_prompts (pod_id, prompt_id, sent_at)
      select $1::int, $2::int, $3::timestamptz
-     where not exists (select 1 from pod_prompts where pod_id = $1::int and sent_at > $4::timestamptz)
+     where not exists (select 1 from pod_prompts where pod_id = $1::int and sent_at >= $4::timestamptz)
      on conflict do nothing returning pod_id`,
     [podId, promptId, now, since],
   );
@@ -1172,14 +1280,14 @@ export async function setDailyPromptReach(db: Db, podId: number, promptId: numbe
   await db.query('update pod_prompts set rooms_reached = $3 where pod_id = $1 and prompt_id = $2', [podId, promptId, roomsReached]);
 }
 
-/** The wording of the last prompt from the daily list that this pod was sent, if it has had one. */
-export async function latestDailyPrompt(db: Db, podId: number): Promise<string | undefined> {
-  const [row] = await db.query<{ body: string }>(
-    `select d.body from pod_prompts pp join daily_prompts d on d.id = pp.prompt_id
+/** The last prompt from the daily list that this pod was sent, if it has had one. */
+export async function latestDailyPrompt(db: Db, podId: number): Promise<NewPrompt | undefined> {
+  const [row] = await db.query<{ body: string; example: string | null }>(
+    `select d.body, d.example from pod_prompts pp join daily_prompts d on d.id = pp.prompt_id
      where pp.pod_id = $1 order by pp.sent_at desc, d.position desc limit 1`,
     [podId],
   );
-  return row?.body;
+  return row;
 }
 
 /** How far an open pod has got through the list. */
@@ -1710,6 +1818,7 @@ export async function eraseMember(db: Db, memberId: number): Promise<void> {
       `update members set
          user_id = 'erased-' || id, nickname = null, avatar = null, gender = null, age_band = null, interests = null,
          adult_confirmed_at = null, room_channel_id = null, desk_channel_id = null, waiting_message_id = null,
+         hello_channel_id = null, hello_message_id = null, hello_seconds = null, hello_note_id = null,
          inactive_since = null, nickname_offers = null, left_at = coalesce(left_at, now())
        where id = $1`,
       [memberId],

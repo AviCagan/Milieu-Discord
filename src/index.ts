@@ -18,18 +18,18 @@ import { counts, getGuildSettings, guildsWithStaffChannel, setLastDigestOn } fro
 import {
   INTAKE_COLOUR_PREFIX,
   INTAKE_FORM,
-  INTAKE_NICK_PREFIX,
-  INTAKE_NICK_REFRESH,
+  INTAKE_NAME,
+  INTAKE_NAME_FORM,
   INTAKE_PICTURE_AGAIN,
   INTAKE_PICTURE_PREFIX,
   INTAKE_START,
   handleColourPick,
   handleIntakeForm,
   handleIntakeStart,
+  handleNameForm,
+  handleNameStart,
   handlePictureAgain,
   handlePicturePick,
-  handleNicknamePick,
-  handleNicknameRefresh,
 } from './intake.js';
 import { handleBack, runHabitSweep } from './habit.js';
 import { handleJoin, handleLeave, syncRooms } from './members.js';
@@ -48,6 +48,7 @@ import {
   handleReportWho,
 } from './reports.js';
 import { handleBlockReaction, handleBlockReactionRemoved } from './safety.js';
+import { refreshIntakeMessage } from './setup.js';
 import { nudgeUnfinishedSignUps } from './signUpNudge.js';
 import { buildDigest, notifyStaff } from './staff.js';
 import { BACK_BUTTON } from './waiting.js';
@@ -90,10 +91,10 @@ async function routeInteraction(interaction: Interaction): Promise<void> {
     await handleHelp(interaction);
   } else if (interaction.isButton() && interaction.customId === INTAKE_START) {
     await handleIntakeStart(interaction, db);
-  } else if (interaction.isButton() && interaction.customId === INTAKE_NICK_REFRESH) {
-    await handleNicknameRefresh(interaction, db);
-  } else if (interaction.isButton() && interaction.customId.startsWith(INTAKE_NICK_PREFIX)) {
-    await handleNicknamePick(interaction, db);
+  } else if (interaction.isButton() && interaction.customId === INTAKE_NAME) {
+    await handleNameStart(interaction, db);
+  } else if (interaction.isModalSubmit() && interaction.customId === INTAKE_NAME_FORM) {
+    await handleNameForm(interaction, db);
   } else if (interaction.isButton() && interaction.customId === BACK_BUTTON) {
     await handleBack(interaction, db);
   } else if (interaction.isButton() && interaction.customId === DESK_REPORT) {
@@ -174,6 +175,8 @@ client.once(Events.ClientReady, (ready) => {
     guarded(`sync rooms in ${guild.name}`, async () => {
       if (!(await isSetUp(guild.id))) return;
       await syncRooms(guild, db);
+      // A new version of the bot can change how sign-up works, and what the sign-up message says with it.
+      await refreshIntakeMessage(guild, db).catch((error) => console.error(`Could not refresh the sign-up message in ${guild.name}:`, error));
       // Whatever was posted in members' rooms while the bot was offline is dealt with now.
       await catchUpRooms(guild, db, new Date());
     });

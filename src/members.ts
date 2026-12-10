@@ -24,7 +24,7 @@ import {
 } from './db/store.js';
 import { deskMenu } from './desk.js';
 import { stopHosting, syncHost } from './host.js';
-import { cleanNickname } from './nicknames.js';
+import { cleanName } from './nicknames.js';
 import { tellAtDesk } from './notify.js';
 import { refreshPodCards } from './podCard.js';
 import { oneAtATime, settlePods } from './placement.js';
@@ -46,11 +46,13 @@ export function canTakePart(member: GuildMember): boolean {
 /**
  * Make sure a signed-up member has both private rooms. Their own room is a waiting room until
  * they are in a pod; the caller refreshes the waiting rooms afterwards, so the count appears.
- * `note` is posted at their front desk, to explain a change. Returns true if a room was made.
+ * `note` is posted at their front desk, to explain a change. `signingUp` makes the rooms for
+ * someone who has done everything but record their hello, which they do in the first of them.
+ * Returns true if a room was made.
  */
-export async function ensureRooms(guild: Guild, db: Db, member: Member, note?: string): Promise<boolean> {
+export async function ensureRooms(guild: Guild, db: Db, member: Member, note?: string, signingUp = false): Promise<boolean> {
   // Someone staff removed keeps no rooms.
-  if (!member.signedUp || member.removed) return false;
+  if ((!member.signedUp && !signingUp) || member.removed) return false;
   const { settings } = await getGuildSettings(db, guild.id);
   const seat = await openSeat(db, member.id);
   let made = false;
@@ -335,7 +337,7 @@ export async function restoreToPilot(guild: Guild, db: Db, member: Member): Prom
 }
 
 /**
- * Staff give a member a different nickname, for one that got past the sign-up checks. The new
+ * Staff give a member a different name, for one that got past the sign-up checks. The new
  * name goes through the same checks. Voice notes already passed on keep the old name, because
  * Discord does not let a sent note be renamed.
  */
@@ -346,10 +348,7 @@ export async function renameMember(
   raw: string,
 ): Promise<{ nickname: string } | { problem: string }> {
   const account = await guild.members.fetch(member.userId).catch(() => null);
-  const ownNames = [account?.user.username, account?.user.globalName, account?.nickname, account?.displayName].filter(
-    (own): own is string => typeof own === 'string' && own.length > 0,
-  );
-  const name = cleanNickname(raw, ownNames);
+  const name = cleanName(raw, account?.user.username ? [account.user.username] : []);
   if ('problem' in name) return name;
   if (!(await setNickname(db, member, name.nickname))) {
     return { problem: `Someone already has the nickname **${name.nickname}**.` };

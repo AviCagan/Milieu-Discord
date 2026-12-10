@@ -3,13 +3,15 @@ import {
   AttachmentBuilder,
   ButtonBuilder,
   ButtonStyle,
-  CheckboxBuilder,
   LabelBuilder,
   MessageFlags,
   ModalBuilder,
   RadioGroupBuilder,
   StringSelectMenuBuilder,
+  TextInputBuilder,
+  TextInputStyle,
   type ButtonInteraction,
+  type Guild,
   type MessageCreateOptions,
   type ModalSubmitInteraction,
 } from 'discord.js';
@@ -19,31 +21,26 @@ import {
   counts,
   ensureMember,
   getGuildSettings,
+  memberById,
   memberByUser,
   saveAnswer,
   saveIntakeForm,
   setAvatar,
-  setNicknameOffers,
-  unavailableNicknames,
+  setHello,
+  setNickname,
+  setWaitingMessage,
   type Member,
 } from './db/store.js';
 import { LONELY_OPTIONS } from './checkins.js';
+import { helloInvite } from './hello.js';
 import { canTakePart, ensureRooms } from './members.js';
-import {
-  AVATAR_COUNT,
-  AVATAR_SHEET,
-  COLOURS,
-  PICTURES,
-  PICTURE_EMOJI,
-  avatarOf,
-  avatarParts,
-  avatarStrip,
-  pickOffers,
-} from './nicknames.js';
+import { AVATAR_COUNT, AVATAR_SHEET, COLOURS, PICTURES, PICTURE_EMOJI, avatarOf, avatarParts, avatarStrip, cleanName } from './nicknames.js';
+import { pinging } from './notify.js';
 import { settlePods } from './placement.js';
-import { serialQueue } from './queue.js';
+import { fetchRoom } from './rooms.js';
 import { AGE_BANDS, GENDERS, type Gender, type Settings } from './settings.js';
 import { notifyStaff } from './staff.js';
+import { INACTIVE_AFTER_DAYS } from './waiting.js';
 import { PRIVACY_NOTE } from './wording.js';
 
 // The number of sign-ups at which staff are reminded they can start varying pod size.
@@ -51,28 +48,31 @@ const VARY_SIZE_AT = 100;
 
 export const INTAKE_START = 'intake:start';
 export const INTAKE_FORM = 'intake:form';
-/** A nickname button: the prefix is followed by the nickname itself. */
-export const INTAKE_NICK_PREFIX = 'intake:nick:';
-export const INTAKE_NICK_REFRESH = 'intake:nick-refresh';
+/** The button and the short form for choosing a different name, when the one typed cannot be used. */
+export const INTAKE_NAME = 'intake:name';
+export const INTAKE_NAME_FORM = 'intake:name-form';
 /** A picture button and a colour button: each prefix is followed by the number of the one chosen. */
 export const INTAKE_PICTURE_PREFIX = 'intake:picture:';
 export const INTAKE_COLOUR_PREFIX = 'intake:colour:';
 export const INTAKE_PICTURE_AGAIN = 'intake:picture-again';
 
-/** How many times a person can ask for a different set of nicknames. */
-export const MAX_REFRESHES = 3;
-
 const GENDER_LABELS: Record<Gender, string> = { man: 'Male', woman: 'Female', other: 'Other' };
+
+/** What everyone is told before they sign up about staying in a pod. */
+export const STAY_ACTIVE = `Pods are for people who take part: anyone who goes ${INACTIVE_AFTER_DAYS} days without a voice note loses their place.`;
 
 /** The sign-up message at the top of the shared rules-and-intake channel. */
 export function intakeMessage(): MessageCreateOptions {
   return {
     content: [
       '**Join a pod.** A pod is a small group that talks only by voice note. ' +
-        'Your pod never sees your Discord profile, only the nickname you choose.',
+        'Your pod never sees your Discord profile, only the first name or nickname you give and the picture you pick.',
       '',
-      'Press **Get started** to answer five quick questions, then pick a picture and a nickname. Two private rooms then appear below: ' +
-        'a waiting room that becomes your pod, and a front desk that is just you and the bot.',
+      'Press **Get started** to answer a few quick questions and pick a picture. Then you record one short voice note to say hello, ' +
+        'and you are in: your pod hears it when you join. Two private rooms appear below: a waiting room that becomes your pod, ' +
+        'and a front desk that is just you and the bot.',
+      '',
+      STAY_ACTIVE,
       '',
       PRIVACY_NOTE,
     ].join('\n'),
@@ -84,11 +84,27 @@ export function intakeMessage(): MessageCreateOptions {
   };
 }
 
+const nameInput = () =>
+  new LabelBuilder()
+    .setLabel('Your first name, or a nickname you go by')
+    .setDescription('This is what your pod calls you. Letters only.')
+    .setTextInputComponent(new TextInputBuilder().setCustomId('name').setStyle(TextInputStyle.Short).setMinLength(2).setMaxLength(20).setRequired(true));
+
 function intakeModal(settings: Settings): ModalBuilder {
   return new ModalBuilder()
     .setCustomId(INTAKE_FORM)
     .setTitle('Join a pod')
     .addLabelComponents(
+      nameInput(),
+      new LabelBuilder()
+        .setLabel('Age')
+        .setDescription('You must be 18 or older to join. Used only to form pods, and never shown to your pod.')
+        .setStringSelectMenuComponent(
+          new StringSelectMenuBuilder()
+            .setCustomId('age')
+            .setPlaceholder('Choose your age range')
+            .addOptions(AGE_BANDS.map((band, index) => ({ label: band, value: String(index) }))),
+        ),
       new LabelBuilder()
         .setLabel('Gender')
         .setDescription('Used only to form pods. Never shown to your pod.')
@@ -99,22 +115,14 @@ function intakeModal(settings: Settings): ModalBuilder {
             .addOptions(GENDERS.map((gender) => ({ label: GENDER_LABELS[gender], value: gender }))),
         ),
       new LabelBuilder()
-        .setLabel('Age')
-        .setDescription('Used only to form pods. Never shown to your pod.')
-        .setStringSelectMenuComponent(
-          new StringSelectMenuBuilder()
-            .setCustomId('age')
-            .setPlaceholder('Choose your age range')
-            .addOptions(AGE_BANDS.map((band, index) => ({ label: band, value: String(index) }))),
-        ),
-      new LabelBuilder()
         .setLabel('Interests')
-        .setDescription('Pick up to five.')
+        .setDescription('Optional. Pick up to five.')
         .setStringSelectMenuComponent(
           new StringSelectMenuBuilder()
             .setCustomId('interests')
-            .setPlaceholder('Choose a few')
-            .setMinValues(1)
+            .setPlaceholder('Choose a few, or leave empty')
+            .setRequired(false)
+            .setMinValues(0)
             .setMaxValues(Math.min(5, settings.interests.length))
             .addOptions(settings.interests.map((interest) => ({ label: interest, value: interest }))),
         ),
@@ -127,11 +135,22 @@ function intakeModal(settings: Settings): ModalBuilder {
             .setRequired(true)
             .addOptions(LONELY_OPTIONS.map((option) => ({ label: option.label, value: String(option.value) }))),
         ),
-      new LabelBuilder()
-        .setLabel('I am 18 or older')
-        .setDescription('This pilot is for adults only.')
-        .setCheckboxComponent(new CheckboxBuilder().setCustomId('adult')),
     );
+}
+
+/** The short form for a different name. */
+const nameModal = () => new ModalBuilder().setCustomId(INTAKE_NAME_FORM).setTitle('Your name').addLabelComponents(nameInput());
+
+/** Why the name typed cannot be used, with a button to try another. Everything else on the form is kept. */
+function nameChoice(problem: string) {
+  return {
+    content: `${problem}\nYour other answers are saved. Press **Choose a name** to try another.`,
+    components: [
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder().setCustomId(INTAKE_NAME).setLabel('Choose a name').setStyle(ButtonStyle.Primary),
+      ),
+    ],
+  };
 }
 
 const roomLinks = (member: Member) => `Your room is <#${member.roomChannelId}> and your front desk is <#${member.deskChannelId}>.`;
@@ -146,57 +165,6 @@ const HOST_CANNOT_JOIN = {
   content: 'You are hosting the pods here, so there is nothing for you to sign up for. Your rooms are under **Hosting**.',
   flags: MessageFlags.Ephemeral,
 } as const;
-
-// Names are handed out to one person at a time in each server, so two people signing up
-// together are never shown the same one.
-const offering = serialQueue();
-
-/** Every name Discord shows for this person. A nickname must not lead back to any of them. */
-function discordNamesOf(interaction: ButtonInteraction<'cached'> | ModalSubmitInteraction<'cached'>): string[] {
-  return [
-    interaction.user.username,
-    interaction.user.globalName,
-    interaction.member.nickname,
-    interaction.member.displayName,
-  ].filter((own): own is string => typeof own === 'string' && own.length > 0);
-}
-
-/**
- * Offer this person a new set of nicknames after the rounds in `kept`. Nothing in it is
- * taken, on offer to anyone else, or among the names they have already been shown.
- */
-function offerRound(db: Db, member: Member, discordNames: string[], kept: string[][]): Promise<string[][]> {
-  return offering(member.guildId, async () => {
-    const seen = kept.flat();
-    const offers = pickOffers([...(await unavailableNicknames(db, member.guildId)), ...seen], discordNames, Math.random);
-    const rounds = [...kept, offers];
-    await setNicknameOffers(db, member.id, rounds);
-    return rounds;
-  });
-}
-
-/** The last step of signing up: five nicknames as buttons, and a button for five others while any refreshes are left. */
-function nicknameChoice(rounds: string[][], note?: string) {
-  const current = rounds.at(-1) ?? [];
-  const left = Math.max(0, MAX_REFRESHES - (rounds.length - 1));
-  if (current.length === 0) {
-    return { content: 'No nicknames are free at the moment. Please tell staff, then press **Get started** again.', components: [] };
-  }
-  const content = [
-    ...(note ? [note] : []),
-    '**Last step: pick your nickname.** It is the only name your pod sees, and nobody else can have the same one.',
-    left > 0
-      ? `Not keen on these? You can ask for five others ${left} more time${left === 1 ? '' : 's'}.`
-      : 'These are your last five, so pick one of them.',
-  ].join('\n');
-  const names = new ActionRowBuilder<ButtonBuilder>().addComponents(
-    current.map((name) => new ButtonBuilder().setCustomId(`${INTAKE_NICK_PREFIX}${name}`).setLabel(name).setStyle(ButtonStyle.Secondary)),
-  );
-  const refresh = new ActionRowBuilder<ButtonBuilder>().addComponents(
-    new ButtonBuilder().setCustomId(INTAKE_NICK_REFRESH).setLabel(`Show five others (${left} left)`).setStyle(ButtonStyle.Primary),
-  );
-  return { content, components: left > 0 ? [names, refresh] : [names] };
-}
 
 const BUTTONS_PER_ROW = 5;
 
@@ -255,8 +223,16 @@ async function showPictures(send: (message: ReturnType<typeof pictureChoice>) =>
 const isSigningUp = (member: Member | undefined): member is Member =>
   member !== undefined && !member.signedUp && !member.removed && !member.host && member.gender !== null;
 
-/** Whether they have also chosen a picture, and are now choosing a nickname. */
-const isChoosingNickname = (member: Member | undefined): member is Member => isSigningUp(member) && member.nicknameOffers.length > 0;
+/**
+ * Whether this person has done everything but record their hello: they have a name and a
+ * room to record it in. The voice note they post there completes their sign-up.
+ */
+export const owesHello = (member: Member | undefined): boolean =>
+  isSigningUp(member) && member.nickname !== null && member.roomChannelId !== null;
+
+/** Where someone who owes only their hello is sent to record it. */
+const recordHello = (member: Member) =>
+  `**One last step.** Record a short voice note in <#${member.roomChannelId}> to say hello, and you are in. It tells you what to say.`;
 
 /** "Get started" was pressed in the shared channel. Everything said back is visible only to that person. */
 export async function handleIntakeStart(interaction: ButtonInteraction<'cached'>, db: Db): Promise<void> {
@@ -284,10 +260,14 @@ export async function handleIntakeStart(interaction: ButtonInteraction<'cached'>
     await interaction.editReply(`You are already signed up as **${member.nickname}**. ${current ? roomLinks(current) : ''}`);
     return;
   }
-  // The questions are answered once. Coming back picks up at the same step, with no refreshes regained.
+  // The questions are answered once. Coming back picks up at the step they had reached.
   if (isSigningUp(member)) {
-    if (member.nicknameOffers.length > 0) {
-      await interaction.reply({ ...nicknameChoice(member.nicknameOffers), flags: MessageFlags.Ephemeral });
+    if (member.nickname === null) {
+      await interaction.reply({ ...nameChoice('You still need a name.'), flags: MessageFlags.Ephemeral });
+    } else if (member.roomChannelId !== null) {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      // Their room is put back if it has gone, with the invitation to record in it.
+      await interaction.editReply(recordHello(await roomForHello(interaction.guild, db, member)));
     } else {
       await showPictures((message) => interaction.reply({ ...message, flags: MessageFlags.Ephemeral }));
     }
@@ -295,6 +275,19 @@ export async function handleIntakeStart(interaction: ButtonInteraction<'cached'>
   }
   const { settings } = await getGuildSettings(db, interaction.guildId);
   await interaction.showModal(intakeModal(settings));
+}
+
+/**
+ * Keep the name someone typed, if it can be used and nobody here has it. Returns why not,
+ * or null once it is theirs.
+ */
+async function takeName(db: Db, member: Member, raw: string, username: string): Promise<string | null> {
+  const name = cleanName(raw, username ? [username] : []);
+  if ('problem' in name) return name.problem;
+  if (!(await setNickname(db, member, name.nickname))) {
+    return `Someone here already goes by **${name.nickname}**. Add an initial, like “${name.nickname} M”, or use a nickname.`;
+  }
+  return null;
 }
 
 export async function handleIntakeForm(interaction: ModalSubmitInteraction<'cached'>, db: Db): Promise<void> {
@@ -309,17 +302,13 @@ export async function handleIntakeForm(interaction: ModalSubmitInteraction<'cach
   const retry = (problem: string) => interaction.editReply(`${problem} Press **Get started** to try again.`);
 
   const { fields } = interaction;
-  if (!fields.getCheckbox('adult')) {
-    await retry('This pilot is only for people aged 18 or older, so the box must be ticked to join.');
-    return;
-  }
   const gender = GENDERS.find((option) => option === fields.getStringSelectValues('gender')[0]);
   const ageBand = Number(fields.getStringSelectValues('age')[0]);
-  // The list may have been edited while the form was open, so keep only choices that still exist.
+  // Interests are optional. The list may have been edited while the form was open, so only choices that still exist are kept.
   const interests = fields.getStringSelectValues('interests').filter((choice) => settings.interests.includes(choice));
   const lonely = Number(fields.getRadioGroup('lonely', true));
   const lonelyAnswered = LONELY_OPTIONS.some((option) => option.value === lonely);
-  if (!gender || !Number.isInteger(ageBand) || !AGE_BANDS[ageBand] || interests.length === 0 || !lonelyAnswered) {
+  if (!gender || !Number.isInteger(ageBand) || !AGE_BANDS[ageBand] || !lonelyAnswered) {
     await retry('Something on the form did not come through.');
     return;
   }
@@ -337,16 +326,44 @@ export async function handleIntakeForm(interaction: ModalSubmitInteraction<'cach
     await interaction.editReply(`You are already signed up as **${record.nickname}**.`);
     return;
   }
+  // Every age on the form is 18 or over, so choosing one is the confirmation that they are an adult.
   await saveIntakeForm(db, record.id, { gender, ageBand, interests });
   // Scored 1 (never) to 5 (often or always), the same as in the weekly check-in and the exit survey.
   await saveAnswer(db, { memberId: record.id, survey: 'baseline', period: 0, question: 'lonely', value: lonely });
-  // Sending the form twice does not hand out a second set of nicknames.
-  if (record.nicknameOffers.length > 0) {
-    await interaction.editReply(nicknameChoice(record.nicknameOffers));
-    return;
-  }
   // A picture is set at random first, so nobody ends up without one whatever happens next.
   if (record.avatar === null) await setAvatar(db, record.id, Math.floor(Math.random() * AVATAR_COUNT));
+
+  const problem = await takeName(db, record, fields.getTextInputValue('name'), interaction.user.username);
+  if (problem) {
+    await interaction.editReply(nameChoice(problem));
+    return;
+  }
+  await showPictures((message) => interaction.editReply(message));
+}
+
+/** "Choose a name" was pressed: the short form with only the name on it. */
+export async function handleNameStart(interaction: ButtonInteraction<'cached'>, db: Db): Promise<void> {
+  const member = await memberByUser(db, interaction.guildId, interaction.user.id);
+  if (!isSigningUp(member)) {
+    await interaction.update(START_AGAIN);
+    return;
+  }
+  await interaction.showModal(nameModal());
+}
+
+/** The short name form was sent in: on to the pictures if the name can be used. */
+export async function handleNameForm(interaction: ModalSubmitInteraction<'cached'>, db: Db): Promise<void> {
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const member = await memberByUser(db, interaction.guildId, interaction.user.id);
+  if (!isSigningUp(member)) {
+    await interaction.editReply(START_AGAIN);
+    return;
+  }
+  const problem = await takeName(db, member, interaction.fields.getTextInputValue('name'), interaction.user.username);
+  if (problem) {
+    await interaction.editReply(nameChoice(problem));
+    return;
+  }
   await showPictures((message) => interaction.editReply(message));
 }
 
@@ -373,7 +390,32 @@ export async function handlePictureAgain(interaction: ButtonInteraction<'cached'
   await showPictures((message) => interaction.update({ ...message, attachments: [] }));
 }
 
-/** A colour was tapped: the picture is settled, so on to the nickname, which is the last step. */
+/**
+ * Make sure someone who owes their hello has the room to record it in, with the invitation
+ * posted there. Returns their record with the rooms on it.
+ */
+async function roomForHello(guild: Guild, db: Db, member: Member): Promise<Member> {
+  const had = await fetchRoom(guild, member.roomChannelId);
+  await ensureRooms(guild, db, member, undefined, true);
+  const current = (await memberById(db, member.id)) ?? member;
+  if (!had) {
+    const { settings } = await getGuildSettings(db, guild.id);
+    const room = await fetchRoom(guild, current.roomChannelId);
+    // The mention takes them to the room, where the last step is waiting. Once they have signed
+    // up, this same message becomes the waiting room's, so the room is not left with both.
+    const posted = await room?.send(pinging(current.userId, helloInvite(settings))).catch((error) => {
+      console.error('Could not post the hello invitation:', error);
+      return null;
+    });
+    if (posted) await setWaitingMessage(db, current.id, posted.id);
+  }
+  return current;
+}
+
+/**
+ * A colour was tapped: the picture is settled. Their two rooms are made, and the last step is
+ * to record a hello in the first of them.
+ */
 export async function handleColourPick(interaction: ButtonInteraction<'cached'>, db: Db): Promise<void> {
   const member = await memberByUser(db, interaction.guildId, interaction.user.id);
   const colour = Number(interaction.customId.slice(INTAKE_COLOUR_PREFIX.length));
@@ -381,74 +423,45 @@ export async function handleColourPick(interaction: ButtonInteraction<'cached'>,
     await interaction.update({ ...START_AGAIN, attachments: [] });
     return;
   }
-  await setAvatar(db, member.id, avatarOf(avatarParts(member.avatar ?? 0).picture, colour));
-  const rounds = member.nicknameOffers.length > 0 ? member.nicknameOffers : await offerRound(db, member, discordNamesOf(interaction), []);
-  await interaction.update({ ...nicknameChoice(rounds), attachments: [] });
-}
-
-const START_AGAIN = { content: 'Press **Get started** to sign up.', components: [] };
-
-/** "Show five others" was pressed: a new set of nicknames, while any refreshes are left. */
-export async function handleNicknameRefresh(interaction: ButtonInteraction<'cached'>, db: Db): Promise<void> {
-  const member = await memberByUser(db, interaction.guildId, interaction.user.id);
-  if (!isChoosingNickname(member)) {
-    await interaction.update(START_AGAIN);
-    return;
-  }
-  const used = member.nicknameOffers.length - 1;
-  const rounds =
-    used >= MAX_REFRESHES
-      ? member.nicknameOffers
-      : await offerRound(db, member, discordNamesOf(interaction), member.nicknameOffers);
-  await interaction.update(nicknameChoice(rounds));
-}
-
-/** A nickname was picked: the sign-up is complete, and the member's two rooms are made. */
-export async function handleNicknamePick(interaction: ButtonInteraction<'cached'>, db: Db): Promise<void> {
-  if (!canTakePart(interaction.member)) {
-    await interaction.reply(STAFF_CANNOT_JOIN);
-    return;
-  }
-  const { guild } = interaction;
-  const record = await memberByUser(db, guild.id, interaction.user.id);
-  if (record?.signedUp) {
-    await interaction.update({ content: `You are already signed up as **${record.nickname}**.`, components: [] });
-    return;
-  }
-  if (!isChoosingNickname(record) || record.gender === null || record.ageBand === null || record.interests === null) {
-    await interaction.update(START_AGAIN);
-    return;
-  }
-  const nickname = interaction.customId.slice(INTAKE_NICK_PREFIX.length);
-  // Only a name from the set on screen now can be picked, not one from before a refresh.
-  if (!record.nicknameOffers.at(-1)?.includes(nickname)) {
-    await interaction.update(nicknameChoice(record.nicknameOffers, 'Those names have changed. These are your current ones.'));
+  if (member.nickname === null) {
+    await interaction.update({ ...nameChoice('You still need a name.'), attachments: [] });
     return;
   }
   // Making two rooms takes longer than Discord waits for an answer, so acknowledge first.
   await interaction.deferUpdate();
-  const saved = await completeIntake(db, record, {
-    nickname,
-    avatar: record.avatar ?? record.id % AVATAR_COUNT,
-    gender: record.gender,
-    ageBand: record.ageBand,
-    interests: record.interests,
+  await setAvatar(db, member.id, avatarOf(avatarParts(member.avatar ?? 0).picture, colour));
+  const ready = await roomForHello(interaction.guild, db, member);
+  await interaction.editReply({ content: recordHello(ready), components: [], attachments: [] });
+}
+
+const START_AGAIN = { content: 'Press **Get started** to sign up.', components: [] };
+
+/**
+ * Complete a sign-up. `hello` is the voice note the person has just recorded in their room;
+ * it is kept so each pod they join can be played it. Staff are told, and the person is placed.
+ * Returns false if they could not be signed up, which means someone else took their name meanwhile.
+ */
+export async function finishSignUp(
+  guild: Guild,
+  db: Db,
+  member: Member,
+  hello: { channelId: string; messageId: string; seconds: number } | null,
+): Promise<boolean> {
+  if (member.nickname === null || member.gender === null || member.ageBand === null) return false;
+  const saved = await completeIntake(db, member, {
+    nickname: member.nickname,
+    avatar: member.avatar ?? member.id % AVATAR_COUNT,
+    gender: member.gender,
+    ageBand: member.ageBand,
+    interests: member.interests ?? [],
   });
-  if (!saved) {
-    // Someone else got it first, which staff renaming a member can cause. This set is replaced, at no cost.
-    const rounds = await offerRound(db, record, discordNamesOf(interaction), record.nicknameOffers.slice(0, -1));
-    await interaction.editReply(nicknameChoice(rounds, `**${nickname}** has just been taken.`));
-    return;
-  }
+  if (!saved) return false;
+  if (hello) await setHello(db, member.id, hello);
 
-  const signedUp = await memberByUser(db, guild.id, interaction.user.id);
-  if (!signedUp) throw new Error('The sign-up was saved but could not be read back.');
+  const signedUp = (await memberById(db, member.id)) ?? member;
   await ensureRooms(guild, db, signedUp);
-  const member = (await memberByUser(db, guild.id, interaction.user.id)) ?? signedUp;
-  await interaction.editReply({ content: `You are in as **${nickname}**. ${roomLinks(member)}`, components: [] });
-
   const totals = await counts(db, guild.id);
-  await notifyStaff(guild, db, `Sign-up ${totals.signedUp}: **${nickname}**.`);
+  await notifyStaff(guild, db, `Sign-up ${totals.signedUp}: **${member.nickname}**.`);
   if (totals.signedUp === VARY_SIZE_AT) {
     await notifyStaff(
       guild,
@@ -457,6 +470,7 @@ export async function handleNicknamePick(interaction: ButtonInteraction<'cached'
     );
   }
   // The first pods open when the launch number is reached. After that a free seat is taken
-  // straight away and a full waiting room becomes a pod. Every count updates.
+  // straight away, and two people waiting start a pod. Every waiting room is brought up to date.
   await settlePods(guild, db);
+  return true;
 }

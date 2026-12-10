@@ -19,7 +19,7 @@ const OPENING_DMS_TOO_FAST = 40003;
 /** The reminder itself. Someone who answered the form but stopped there is told how close they are. */
 export function signUpNudge(serverName: string, intakeChannelId: string, answeredForm: boolean): string {
   return answeredForm
-    ? `Hi! You are nearly there in **${serverName}**: you answered the questions, but have not picked your picture and nickname yet. ` +
+    ? `Hi! You are nearly there in **${serverName}**: you answered the questions, but have not finished. All that is left is to pick a picture and record a short voice note to say hello. ` +
         `Press **Get started** in <#${intakeChannelId}> to carry on where you left off. This is the only reminder you will get.`
     : `Hi! You joined **${serverName}** a little while ago and have not signed up yet. It takes about two minutes: ` +
         `press **Get started** in <#${intakeChannelId}>. If it is not for you, no problem at all. This is the only reminder you will get.`;

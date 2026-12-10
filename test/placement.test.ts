@@ -36,7 +36,7 @@ const join = (userId: string) => signUp(stage, userId, { nickname: NAMES[userId]
 
 before(async () => {
   db = await testDb();
-  stage = await setUp(server, db, { podSize: 3, podsOpenAt: 3, podStartsAt: 3 });
+  stage = await setUp(server, db, { podSize: 3, podsOpenAt: 3, podStartsAt: 3, notesInARow: 0 });
   for (const userId of Object.keys(NAMES)) server.join(userId);
   for (const userId of ['a', 'b', 'c']) await join(userId);
 });
@@ -124,7 +124,9 @@ test('staff can give a member a different nickname, and their pod sees it', asyn
   const member = await memberById(db, seated.memberId);
   assert.ok(member);
 
-  assert.deepEqual(await renameMember(guild, db, member, 'Sexy Beast'), { problem: 'That nickname is not allowed here. Please pick another.' });
+  assert.deepEqual(await renameMember(guild, db, member, 'Sexy Beast'), {
+    problem: 'That name is not allowed here. Please use your first name or a nickname you go by.',
+  });
   assert.match(('problem' in (await renameMember(guild, db, member, other.nickname)) && 'taken') || '', /taken/);
   assert.equal((await memberById(db, member.id))?.nickname, seated.nickname, 'a refused name changes nothing');
 

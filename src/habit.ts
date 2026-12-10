@@ -25,20 +25,20 @@ import { INACTIVE_AFTER_DAYS } from './waiting.js';
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 
-/** Hours of silence before the first and second private nudge. */
-export const NUDGE_AFTER_HOURS = [48, 72] as const;
+/** Hours of silence before the first and second private nudge. The second is the last before they lose their place. */
+export const NUDGE_AFTER_HOURS = [24, 48] as const;
 
 // The wording changes from nudge to nudge and member to member, so it does not read as a form letter.
 const NUDGES: readonly (readonly string[])[] = [
   [
-    'Your pod has not heard from you in a couple of days. One short voice note is plenty.',
-    'It has been a couple of days. Your pod would like to hear how you are, even in ten seconds.',
-    'A quiet couple of days. Say hello to your pod with a quick voice note when you have a moment.',
+    'Your pod has not heard from you since yesterday. One short voice note is plenty.',
+    'It has been a day. Your pod would like to hear how you are, even in ten seconds.',
+    'A quiet day. Say hello to your pod with a quick voice note when you have a moment.',
   ],
   [
-    'Three days without a note from you. Your pod is still here; a few words will do.',
-    'Your pod has missed your voice for three days. Any small update counts.',
-    'It has been three days. One voice note today keeps you in the conversation.',
+    'Two days without a note from you. One more quiet day and your seat goes to someone waiting; a few words will keep it.',
+    'Your pod has missed your voice for two days. Send any small update by tomorrow to keep your place.',
+    'It has been two days. One voice note by tomorrow keeps you in your pod.',
   ],
 ];
 

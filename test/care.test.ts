@@ -213,7 +213,7 @@ const reportCount = async () => (await db.query('select id from member_reports')
 
 before(async () => {
   db = await testDb();
-  stage = await setUp(server, db, { podSize: 3, podsOpenAt: 3, podStartsAt: 3 });
+  stage = await setUp(server, db, { podSize: 3, podsOpenAt: 3, podStartsAt: 3, notesInARow: 0 });
   for (const userId of [...Object.keys(NAMES), 'y']) server.join(userId);
   server.join('admin', { admin: true });
   // With a launch number of three, the third sign-up opens the first pod.
@@ -649,10 +649,11 @@ test('closing a pod sends its members to waiting rooms, and they are placed agai
   assert.equal((await waitingMembers(db, server.id)).length, 2);
   assert.deepEqual(await counts(db, server.id), { signedUp: 2, waiting: 2, seated: 0, pods: 0 });
 
-  // A note sent now is held back: nobody is in a pod.
+  // A voice note recorded now goes nowhere, as nobody is in a pod. It is kept as their hello for the next one.
   const note = server.message('a', fresh, { voiceSeconds: 5 });
   await handleRoomMessage(note, db);
-  assert.equal(note.removed, true);
+  assert.equal(note.removed, false);
+  assert.equal((await memberByUser(db, server.id, 'a'))?.hello?.messageId, note.id);
 
   // A third person arriving completes a pod, which opens without staff doing anything.
   await signUp(stage, 'y', { nickname: 'Yew Stoat', gender: 'man' });

@@ -18,7 +18,7 @@ export const EARLIER_NOTES = 20;
 const HEADING = '**Earlier in your pod.** The voice notes just below are from before you joined, oldest first, so you can catch up.';
 
 /** A note's audio, from whichever copy of it can still be fetched. Discord's download links expire, so it is fetched afresh. */
-async function loadNote(guild: Guild, copies: NoteCopy[]): Promise<VoiceAudio | null> {
+export async function loadNote(guild: Guild, copies: NoteCopy[]): Promise<VoiceAudio | null> {
   for (const copy of copies) {
     try {
       const room = await fetchRoom(guild, copy.channelId);

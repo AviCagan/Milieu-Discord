@@ -3,10 +3,12 @@ import { after, before, test } from 'node:test';
 import { PermissionFlagsBits, type Client, type MessageReaction, type User } from 'discord.js';
 import type { Db } from '../src/db/client.js';
 import { counts, getGuildSettings, memberByUser, openSeat, podRoster } from '../src/db/store.js';
+import { intakeMessage } from '../src/intake.js';
 import { handleJoin, handleLeave, syncRooms } from '../src/members.js';
 import { avatarUrl } from '../src/nicknames.js';
 import { openPods } from '../src/pods.js';
 import { catchUpRooms, handleRoomMessage, mirrorReaction } from '../src/relay.js';
+import { refreshIntakeMessage } from '../src/setup.js';
 import { testDb } from './helpers/db.js';
 import { FakeServer } from './helpers/discord.js';
 import { allPosts, deskOf, heard, lastPost, podCard, podRoomOf, setUp, signUp, type Stage } from './helpers/scenario.js';
@@ -32,7 +34,7 @@ const PEOPLE = [
 
 before(async () => {
   db = await testDb();
-  stage = await setUp(server, db, { podSize: 3, podsOpenAt: 6, podStartsAt: 3 });
+  stage = await setUp(server, db, { podSize: 3, podsOpenAt: 6, podStartsAt: 3, notesInARow: 0 });
   server.join('admin', { admin: true });
   server.join('helper-bot', { bot: true });
   for (const person of PEOPLE) server.join(person.userId);
@@ -54,16 +56,30 @@ test('setup makes the two shared channels, with sign-up at the top, and no priva
   assert.equal(server.named('waiting-room').length, 0);
 });
 
-test('the sign-up form refuses an unticked 18+ box and staff accounts, and a taken nickname cannot be picked', async () => {
-  assert.match(await signUp(stage, 'u1', { nickname: 'Amber Fox', gender: 'woman', adult: false }), /18 or older/);
-  assert.equal((await memberByUser(db, server.id, 'u1'))?.signedUp ?? false, false);
+test('a new version of the bot brings its sign-up message up to date, and leaves what staff wrote alone', async () => {
+  const [posted] = stage.intake.visible;
+  assert.ok(posted);
+  const rules = await stage.intake.send('Rule 1: be kind.');
+  posted.content = '**Join a pod.** An older version of this message, from before sign-up changed.';
+
+  assert.equal(await refreshIntakeMessage(guild, db), true);
+  assert.equal(posted.content, intakeMessage().content);
+  assert.match(posted.content, /record one short voice note to say hello/);
+  assert.match(posted.content, /anyone who goes 3 days without a voice note loses their place/);
+  assert.deepEqual(posted.buttons, ['Get started']);
+  assert.equal(await refreshIntakeMessage(guild, db), false, 'nothing to change the second time');
+  assert.equal(stage.intake.visible.length, 2, 'no second sign-up message is posted');
+  await stage.intake.messages.delete(rules.id);
+});
+
+test('the sign-up form refuses staff accounts and a name someone here already has', async () => {
+  assert.match(await signUp(stage, 'admin', { nickname: 'The Boss', gender: 'man' }), /Staff accounts cannot join/);
   assert.equal(server.named('waiting-room').length, 0, 'no rooms are made for a refused sign-up');
 
-  assert.match(await signUp(stage, 'admin', { nickname: 'The Boss', gender: 'man' }), /Staff accounts cannot join/);
-
-  assert.match(await signUp(stage, 'u1', { nickname: 'Amber Fox', gender: 'woman' }), /You are in as \*\*Amber Fox\*\*/);
-  // If someone else gets a name first, whatever its capitals, the person is given other names to choose from.
-  assert.match(await signUp(stage, 'u2', { nickname: 'amber fox', gender: 'woman' }), /\*\*amber fox\*\* has just been taken\.\n\*\*Last step: pick your nickname/);
+  assert.match(await signUp(stage, 'u1', { nickname: 'Amber Fox', gender: 'woman' }), /One last step/);
+  assert.equal((await memberByUser(db, server.id, 'u1'))?.signedUp, true);
+  // If someone else already goes by a name, whatever its capitals, the person is asked for another.
+  assert.match(await signUp(stage, 'u2', { nickname: 'amber fox', gender: 'woman' }), /Someone here already goes by \*\*amber fox\*\*/);
   assert.equal((await memberByUser(db, server.id, 'u2'))?.signedUp ?? false, false);
   assert.equal(server.named('waiting-room').length, 1);
 });
@@ -110,12 +126,14 @@ test('another bot in the server is never counted as a person', async () => {
   assert.deepEqual(await counts(db, server.id), { signedUp: 1, waiting: 1, seated: 0, pods: 0 });
 });
 
-test('a voice note sent before pods open is held back', async () => {
+test('a voice note recorded while waiting is kept as that person’s hello, and goes nowhere yet', async () => {
   const room = await podRoomOf(stage, 'u1');
   const note = server.message('u1', room, { voiceSeconds: 10 });
   await handleRoomMessage(note, db);
-  assert.equal(note.removed, true);
-  assert.match(lastPost(room), /has not opened yet/);
+  assert.equal(note.removed, false);
+  assert.equal((await memberByUser(db, server.id, 'u1'))?.hello?.messageId, note.id);
+  assert.match(lastPost(room), /Your pod hears this when you join/);
+  assert.equal((await db.query('select 1 from notes')).length, 0, 'there is no pod to play it to yet');
 });
 
 test('pods cannot open before the launch number, and the waiting rooms keep count', async () => {
@@ -147,14 +165,18 @@ test('the first pods open by themselves when the launch number signs up, and eac
   const room = await podRoomOf(stage, 'u1');
   const card = podCard(room);
   assert.ok(card?.pinned);
-  assert.match(card.content, /\*\*Amber Fox\*\* \(you\) · no notes yet/);
+  // Amber Fox recorded a hello while she waited, and her pod was played it as it opened.
+  assert.match(card.content, /\*\*Amber Fox\*\* \(you\) · last note/);
   assert.match(card.content, /\*\*Blue Heron\*\* · no notes yet/);
+  assert.match(allPosts(await podRoomOf(stage, 'u2')), /The voice notes just below are your pod-mates saying hello/);
+  assert.deepEqual((await podRoomOf(stage, 'u2')).visible.flatMap((post) => post.via?.username ?? []), ['Amber Fox']);
   assert.doesNotMatch(card.content, /Dusty Owl/, 'the other pod is not shown');
   assert.match(card.content, /up to 1:00/);
   assert.match(card.content, /front desk/);
   assert.match(card.content, /^\*\*Your pod\*\*\n/);
   assert.match(lastPost(room), /^<@u1> \*\*Your pod is open\.\*\*/, 'with a mention, so they are told the moment it opens');
-  assert.doesNotMatch(allPosts(room), /5\d\d/, 'the number is not in what is posted in the room');
+  // Checked with the card's "last note" times taken out, since a time is a long number of its own.
+  assert.doesNotMatch(allPosts(room).replace(/<t:\d+:R>/g, ''), /5\d\d/, 'the number is not in what is posted in the room');
   assert.doesNotMatch(allPosts(room), /Waiting room/, 'the waiting count is cleared');
 
   // Every pod room is called the same; the pod's number is in the room's description.
@@ -175,9 +197,10 @@ test('a voice note reaches every pod-mate as a voice note under the pod name, an
   assert.equal(note.removed, false, "the sender's own note stays in their room");
 
   for (const mate of ['u2', 'u3']) {
+    // Her hello, from when the pod opened, and now this note.
     const relayed = (await podRoomOf(stage, mate)).visible.filter((post) => post.via);
-    assert.equal(relayed.length, 1);
-    assert.deepEqual(relayed[0]?.via, {
+    assert.equal(relayed.length, 2);
+    assert.deepEqual(relayed[1]?.via, {
       username: 'Amber Fox',
       avatarURL: avatarUrl((await memberByUser(db, server.id, 'u1'))?.avatar ?? -1),
       voiceNote: true,
@@ -186,10 +209,13 @@ test('a voice note reaches every pod-mate as a voice note under the pod name, an
   assert.equal(heard(await podRoomOf(stage, 'u4')), 0, 'the other pod hears nothing');
   assert.equal(heard(await deskOf(stage, 'u2')), 0, 'notes go to the pod room, never the front desk');
 
-  const [logged] = await db.query<{ seconds: number; delivered: number; failed: number }>(
-    'select seconds, delivered, failed from notes',
+  const logged = await db.query<{ seconds: number; delivered: number; failed: number }>(
+    'select seconds, delivered, failed from notes order by id',
   );
-  assert.deepEqual(logged, { seconds: 20, delivered: 2, failed: 0 });
+  assert.deepEqual(logged, [
+    { seconds: 10, delivered: 2, failed: 0 },
+    { seconds: 20, delivered: 2, failed: 0 },
+  ]);
 
   // Everyone's pod card now shows when Amber Fox last spoke.
   assert.match(podCard(await podRoomOf(stage, 'u2'))?.content ?? '', /\*\*Amber Fox\*\* · last note <t:\d+:R>/);

@@ -6,7 +6,7 @@ import { fetchRoom } from './rooms.js';
 export const BACK_BUTTON = 'waiting:back';
 
 /** Days without a voice note before a member is moved to the waiting room. */
-export const INACTIVE_AFTER_DAYS = 5;
+export const INACTIVE_AFTER_DAYS = 3;
 
 /**
  * What a waiting room shows. It gives no numbers: members are not told how many people have

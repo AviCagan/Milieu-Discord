@@ -21,7 +21,7 @@ const sentTo = () => server.dms.map((dm) => dm.userId);
 
 before(async () => {
   db = await testDb();
-  stage = await setUp(server, db, { podSize: 3, podsOpenAt: 99, podStartsAt: 3 });
+  stage = await setUp(server, db, { podSize: 3, podsOpenAt: 99, podStartsAt: 3, notesInARow: 0 });
   server.join('early', { at: hoursAgo(5) });
   server.join('late', { at: hoursAgo(7) });
   server.join('half', { at: hoursAgo(8) });
@@ -31,7 +31,7 @@ before(async () => {
   server.join('closed', { at: hoursAgo(11) });
   server.dmsClosed.add('closed');
   // One answered the form and stopped there; one finished signing up.
-  await submitForm(stage, 'half', { gender: 'woman' });
+  await submitForm(stage, 'half', { nickname: 'Hattie', gender: 'woman' });
   await signUp(stage, 'done', { nickname: 'Amber Fox', gender: 'woman' });
 });
 after(() => db.close());
@@ -47,7 +47,7 @@ test('six hours after joining, anyone who has not finished signing up gets one k
   assert.equal(toLate?.content, signUpNudge('Test server', stage.intake.id, false));
   assert.match(toLate?.content ?? '', new RegExp(`^Hi! You joined \\*\\*Test server\\*\\* a little while ago.*Get started\\*\\* in <#${stage.intake.id}>.*no problem at all.*only reminder`, 's'));
   // Someone who answered the questions is told how close they are.
-  assert.match(toHalf?.content ?? '', /nearly there.*have not picked your picture and nickname yet.*carry on where you left off/s);
+  assert.match(toHalf?.content ?? '', /nearly there.*pick a picture and record a short voice note to say hello.*carry on where you left off/s);
 
   assert.equal(
     lastPost(stage.staff),

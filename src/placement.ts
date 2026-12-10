@@ -1,7 +1,7 @@
 import type { Guild } from 'discord.js';
 import type { Db } from './db/client.js';
 import { getGuildSettings } from './db/store.js';
-import { combineShortPods, describeOpened, fillOpenSeats, openPods, welcomeNewcomers } from './pods.js';
+import { combineShortPods, describeOpened, fillOpenSeats, openPods, shareHellos, welcomeNewcomers } from './pods.js';
 import { serialQueue } from './queue.js';
 import { notifyStaff } from './staff.js';
 import { refreshWaitingRooms } from './waiting.js';
@@ -18,7 +18,7 @@ export const oneAtATime = serialQueue();
  * is brought up to date. Anyone who joined a pod that was already open is then welcomed.
  */
 export async function settlePods(guild: Guild, db: Db, seed: number = Date.now()): Promise<void> {
-  const newcomers = await oneAtATime(guild.id, async () => {
+  const { opened, newcomers } = await oneAtATime(guild.id, async () => {
     const { settings } = await getGuildSettings(db, guild.id);
     const seated = await fillOpenSeats(guild, db, settings);
     const { opened, waiting, first } = await openPods(guild, db, settings, seed);
@@ -30,9 +30,10 @@ export async function settlePods(guild: Guild, db: Db, seed: number = Date.now()
     }
     await combineShortPods(guild, db, settings, seed);
     await refreshWaitingRooms(guild, db);
-    return seated;
+    return { opened, newcomers: seated };
   });
-  // Playing a newcomer what their pod said before can take a while, so it waits until the
-  // seats are settled and the next change can go ahead.
+  // Playing hellos to a new pod, and a newcomer what their pod said before, can take a while,
+  // so both wait until the seats are settled and the next change can go ahead.
+  await shareHellos(guild, db, opened);
   await welcomeNewcomers(guild, db, newcomers);
 }

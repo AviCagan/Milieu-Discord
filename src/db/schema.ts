@@ -347,6 +347,19 @@ const MIGRATIONS: { name: string; statements: string[] }[] = [
       `update pods set filled_at = opened_at`,
     ],
   },
+  {
+    name: '017_hello_and_examples',
+    statements: [
+      // The voice note a person records to finish signing up. It is played to each pod they
+      // join. Where the recording is, how long it is, and the note it became when last shared.
+      `alter table members add column hello_channel_id text`,
+      `alter table members add column hello_message_id text`,
+      `alter table members add column hello_seconds real`,
+      `alter table members add column hello_note_id integer references notes (id) on delete set null`,
+      // An example answer shown with a prompt, so nobody is stuck for what to say.
+      `alter table daily_prompts add column example text`,
+    ],
+  },
 ];
 
 export async function migrate(db: Db): Promise<string[]> {

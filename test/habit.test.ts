@@ -84,7 +84,7 @@ async function back(userId: string): Promise<string> {
 
 before(async () => {
   db = await testDb();
-  stage = await setUp(server, db, { podSize: 3, podsOpenAt: 3, podStartsAt: 3 });
+  stage = await setUp(server, db, { podSize: 3, podsOpenAt: 3, podStartsAt: 3, notesInARow: 0 });
   for (const userId of Object.keys(NAMES)) server.join(userId);
   // With a launch number of three, the third sign-up opens the first pod.
   for (const userId of ['a', 'b', 'c']) await join(userId);
@@ -103,44 +103,46 @@ test('people who sign up once pods are open wait together, and see how many are 
   assert.match(lastPost(await podRoomOf(stage, 'e')), /You will be placed in a pod soon/);
 });
 
-test('a quiet member is nudged at their front desk at two days and again at three, once each', async () => {
-  await runHabitSweep(guild, db, later(47 * HOUR));
-  assert.doesNotMatch(allPosts(await deskOf(stage, 'c')), /couple of days/);
+test('a quiet member is nudged at their front desk after a day and again after two, once each', async () => {
+  const firstNudge = /since yesterday|It has been a day|A quiet day/;
+  await runHabitSweep(guild, db, later(23 * HOUR));
+  assert.doesNotMatch(allPosts(await deskOf(stage, 'c')), firstNudge);
 
-  await speak('a', later(47 * HOUR));
-  await speak('b', later(47 * HOUR));
-  await runHabitSweep(guild, db, later(49 * HOUR));
+  await speak('a', later(23 * HOUR));
+  await speak('b', later(23 * HOUR));
+  await runHabitSweep(guild, db, later(25 * HOUR));
   const desk = await deskOf(stage, 'c');
-  assert.match(lastPost(desk), /couple of days/);
-  assert.doesNotMatch(allPosts(await deskOf(stage, 'a')), /couple of days/, 'someone who spoke is not nudged');
-  assert.doesNotMatch(allPosts(await podRoomOf(stage, 'c')), /couple of days/, 'the pod room stays for voices');
+  assert.match(lastPost(desk), firstNudge);
+  assert.doesNotMatch(allPosts(await deskOf(stage, 'a')), firstNudge, 'someone who spoke is not nudged');
+  assert.doesNotMatch(allPosts(await podRoomOf(stage, 'c')), firstNudge, 'the pod room stays for voices');
 
   const posts = desk.visible.length;
-  await runHabitSweep(guild, db, later(50 * HOUR));
+  await runHabitSweep(guild, db, later(26 * HOUR));
   assert.equal(desk.visible.length, posts, 'the same nudge is not sent twice');
 
-  await speak('a', later(72 * HOUR));
-  await speak('b', later(72 * HOUR));
-  await runHabitSweep(guild, db, later(73 * HOUR));
-  assert.match(lastPost(desk), /three days/i);
-  assert.deepEqual(await nicknames(firstPod), ['Amber Fox', 'Blue Heron', 'Coral Finch'], 'nobody is moved before five days');
+  await speak('a', later(48 * HOUR));
+  await speak('b', later(48 * HOUR));
+  await runHabitSweep(guild, db, later(49 * HOUR));
+  // The second nudge says what is at stake: one more quiet day and the seat goes.
+  assert.match(lastPost(desk), /two days/i);
+  assert.deepEqual(await nicknames(firstPod), ['Amber Fox', 'Blue Heron', 'Coral Finch'], 'nobody is moved before three days');
 });
 
-test('after five days of silence a member is moved to a waiting room and given the inactive role', async () => {
+test('after three days of silence a member is moved to a waiting room and given the inactive role', async () => {
   const oldRoom = await podRoomOf(stage, 'c');
   const desk = await deskOf(stage, 'c');
-  await speak('a', later(5 * DAY));
-  await speak('b', later(5 * DAY));
-  await runHabitSweep(guild, db, later(5 * DAY + HOUR));
+  await speak('a', later(3 * DAY));
+  await speak('b', later(3 * DAY));
+  await runHabitSweep(guild, db, later(3 * DAY + HOUR));
 
   // Their pod room and its notes go; a waiting room takes its place, with a way back.
   assert.equal(oldRoom.deleted, true);
   assert.equal(desk.deleted, false);
   const waitingRoom = await podRoomOf(stage, 'c');
   assert.equal(waitingRoom.name, 'waiting-room');
-  assert.match(lastPost(waitingRoom), /moved here after 5 days without a voice note/);
+  assert.match(lastPost(waitingRoom), /moved here after 3 days without a voice note/);
   assert.deepEqual(waitingRoom.visible.at(-1)?.buttons, ['I’m back']);
-  assert.match(allPosts(desk), /moved to the waiting room after 5 days without a voice note/);
+  assert.match(allPosts(desk), /moved to the waiting room after 3 days without a voice note/);
   assert.deepEqual(server.rolesOf('c'), ['inactive']);
   assert.deepEqual(server.rolesOf('a'), []);
 

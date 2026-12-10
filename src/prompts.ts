@@ -3,6 +3,7 @@ import type { Db } from './db/client.js';
 import {
   claimDailyPrompt,
   duePrompts,
+  getGuildSettings,
   markPromptSent,
   nextDailyPrompt,
   podRoster,
@@ -77,25 +78,39 @@ export async function sendDuePrompts(guild: Guild, db: Db, now: Date): Promise<v
 
 // ---- The daily prompt list ----
 
-/** How long a pod waits after one prompt from the list before it gets the next. */
-export const PROMPT_EVERY_MS = 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The latest moment the day's prompt was due: today at `hourUtc`, or yesterday at that hour if
+ * today's has not come yet. Every pod open before then is owed a prompt since then.
+ */
+export function promptTime(now: Date, hourUtc: number): Date {
+  const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), hourUtc));
+  return today.getTime() <= now.getTime() ? today : new Date(today.getTime() - DAY_MS);
+}
+
+/** When the next prompt goes out. */
+export const nextPromptTime = (now: Date, hourUtc: number): Date => new Date(promptTime(now, hourUtc).getTime() + DAY_MS);
+
+/** An example answer, as it is shown under a prompt. */
+export const exampleLine = (example: string | null) => (example ? `\nFor example: “${example}”` : '');
 
 /** How a prompt from the daily list reads in a pod room. */
-export const dailyPromptText = (body: string) => `**Today’s prompt:** ${body}`;
+export const dailyPromptText = (body: string, example: string | null = null) => `**Today’s prompt:** ${body}${exampleLine(example)}`;
 
 // Prompts from the list go out one pod at a time in each server, so a pass that is still
 // running when the next one starts cannot send a pod two in a day.
 const onePass = serialQueue();
 
 /**
- * Send this pod the next prompt on the list it has not had, unless it has had one in the
- * last day. Returns 'last' when that was the final prompt the list has for it.
+ * Send this pod the next prompt on the list it has not had, unless it has had one since
+ * `since`. Returns 'last' when that was the final prompt the list has for it.
  */
-async function sendNextTo(guild: Guild, db: Db, podId: number, now: Date, mention: boolean): Promise<'none' | 'sent' | 'last'> {
+async function sendNextTo(guild: Guild, db: Db, podId: number, now: Date, since: Date): Promise<'none' | 'sent' | 'last'> {
   const prompt = await nextDailyPrompt(db, guild.id, podId);
   // Claimed before sending, so a slow send is never repeated.
-  if (!prompt || !(await claimDailyPrompt(db, podId, prompt.id, now, new Date(now.getTime() - PROMPT_EVERY_MS)))) return 'none';
-  const content = dailyPromptText(prompt.body);
+  if (!prompt || !(await claimDailyPrompt(db, podId, prompt.id, now, since))) return 'none';
+  const content = dailyPromptText(prompt.body, prompt.example);
   let reached = 0;
   for (const mate of await podRoster(db, podId)) {
     try {
@@ -103,7 +118,7 @@ async function sendNextTo(guild: Guild, db: Db, podId: number, now: Date, mentio
       if (!room) continue;
       // The mention is what notifies each member, in the room only they can see. The host, who
       // is in every pod, sees the prompt without being notified once for each.
-      await room.send(mention && !mate.host ? pinging(mate.userId, content) : { content, allowedMentions: { parse: [] } });
+      await room.send(mate.host ? { content, allowedMentions: { parse: [] } } : pinging(mate.userId, content));
       reached += 1;
     } catch (error) {
       // One room failing must not stop the prompt reaching the rest.
@@ -114,11 +129,11 @@ async function sendNextTo(guild: Guild, db: Db, podId: number, now: Date, mentio
   return (await nextDailyPrompt(db, guild.id, podId)) ? 'sent' : 'last';
 }
 
-async function sendTo(guild: Guild, db: Db, podIds: number[], now: Date, mention: boolean): Promise<void> {
+async function sendTo(guild: Guild, db: Db, podIds: number[], now: Date, since: Date): Promise<void> {
   const usedUp: string[] = [];
   for (const podId of podIds) {
     try {
-      if ((await sendNextTo(guild, db, podId, now, mention)) === 'last') usedUp.push(await podLabel(db, podId));
+      if ((await sendNextTo(guild, db, podId, now, since)) === 'last') usedUp.push(await podLabel(db, podId));
     } catch (error) {
       console.error(`Could not send pod ${podId} its daily prompt:`, error);
     }
@@ -135,19 +150,15 @@ async function sendTo(guild: Guild, db: Db, podIds: number[], now: Date, mention
 }
 
 /**
- * Give every pod that is due one its next prompt from the daily list: the first prompt it
- * has not had, a day after its last. A pod that has had them all waits until staff add more.
+ * Once a day, at the hour staff have set, every pod gets its next prompt from the daily list:
+ * the first prompt on it that the pod has not had. A pod that opened after today's prompt
+ * went out gets its first tomorrow; on its first day it has its members' hellos to talk about.
+ * A pod that has had every prompt waits until staff add more.
  */
 export function sendDailyPrompts(guild: Guild, db: Db, now: Date): Promise<void> {
-  return onePass(guild.id, async () =>
-    sendTo(guild, db, await podsDueDailyPrompt(db, guild.id, new Date(now.getTime() - PROMPT_EVERY_MS)), now, true),
-  );
-}
-
-/**
- * Pods that have just opened get their first prompt at once. It comes straight after the
- * message that tells members their pod is open, which has already mentioned them.
- */
-export function sendOpeningPrompts(guild: Guild, db: Db, podIds: number[], now: Date): Promise<void> {
-  return onePass(guild.id, () => sendTo(guild, db, podIds, now, false));
+  return onePass(guild.id, async () => {
+    const { settings } = await getGuildSettings(db, guild.id);
+    const since = promptTime(now, settings.promptHourUtc);
+    await sendTo(guild, db, await podsDueDailyPrompt(db, guild.id, since), now, since);
+  });
 }
