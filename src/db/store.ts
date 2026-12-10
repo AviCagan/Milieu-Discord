@@ -1813,6 +1813,10 @@ export async function eraseMember(db: Db, memberId: number): Promise<void> {
     await tx.query('delete from keep_picks where member_id = $1 or picked_id = $1', [memberId]);
     // Where each copy of their voice notes lived. The count of notes stays.
     await tx.query('delete from note_copies where note_id in (select id from notes where member_id = $1)', [memberId]);
+    // What they said, written out, goes too, and so does any recap that may repeat it.
+    await tx.query('delete from pod_recaps where pod_id in (select pod_id from notes where member_id = $1 and transcript is not null)', [memberId]);
+    await tx.query('update notes set transcript = null where member_id = $1', [memberId]);
+    await tx.query('delete from recap_waiting where member_id = $1', [memberId]);
     await tx.query(`update member_reports set details = '' where reporter_id = $1`, [memberId]);
     await tx.query(
       'delete from intake_nudges n using members m where m.id = $1 and n.guild_id = m.guild_id and n.user_id = m.user_id',
@@ -1886,6 +1890,191 @@ export async function recordSignUpNudge(db: Db, guildId: string, userId: string,
      on conflict (guild_id, user_id) do nothing`,
     [guildId, userId, now, reached],
   );
+}
+
+// ---- Transcripts and recaps ----
+
+/** How long a note or a recap that has been handed out is held, before it is handed out again. */
+const CLAIM_MS = 10 * 60 * 1000;
+
+/** Turn transcribing on for every server that does not have it yet. Only notes sent from then on are transcribed. */
+export async function startTranscribing(db: Db, now: Date): Promise<void> {
+  await db.query('update guild_settings set transcripts_from = $1 where transcripts_from is null', [now]);
+}
+
+/** A voice note waiting to be written out. */
+export interface PendingNote {
+  id: number;
+  guildId: string;
+  podId: number;
+  podName: string;
+  nickname: string | null;
+  seconds: number;
+  sentAt: Date;
+}
+
+/**
+ * Hand out voice notes that have no transcript yet, oldest first, and hold them for a few
+ * minutes so two requests are not given the same ones. One that is never finished is handed
+ * out again later.
+ */
+export async function claimPendingNotes(db: Db, limit: number, now: Date): Promise<PendingNote[]> {
+  const rows = await db.query<{
+    id: number;
+    guild_id: string;
+    pod_id: number;
+    name: string;
+    nickname: string | null;
+    seconds: number;
+    sent_at: Date | string;
+  }>(
+    `with claimed as (
+       update notes set transcript_claimed_at = $1 where id in (
+         select n.id from notes n join pods p on p.id = n.pod_id join guild_settings g on g.guild_id = p.guild_id
+         where n.transcribed_at is null and g.transcripts_from is not null and n.sent_at >= g.transcripts_from
+           and (n.transcript_claimed_at is null or n.transcript_claimed_at < $2)
+         order by n.id limit $3
+       ) returning id
+     )
+     select n.id, p.guild_id, n.pod_id, p.name, m.nickname, n.seconds, n.sent_at
+     from notes n join pods p on p.id = n.pod_id join members m on m.id = n.member_id
+     where n.id in (select id from claimed) order by n.id`,
+    [now, new Date(now.getTime() - CLAIM_MS), limit],
+  );
+  return rows.map((row) => ({
+    id: row.id,
+    guildId: row.guild_id,
+    podId: row.pod_id,
+    podName: row.name,
+    nickname: row.nickname,
+    seconds: Number(row.seconds),
+    sentAt: new Date(row.sent_at),
+  }));
+}
+
+/** Which server a note was sent in, for fetching its audio. Nothing for a note that is already settled or does not exist. */
+export async function noteToTranscribe(db: Db, noteId: number): Promise<{ guildId: string; podId: number } | undefined> {
+  const [row] = await db.query<{ guild_id: string; pod_id: number }>(
+    'select p.guild_id, n.pod_id from notes n join pods p on p.id = n.pod_id where n.id = $1',
+    [noteId],
+  );
+  return row && { guildId: row.guild_id, podId: row.pod_id };
+}
+
+/**
+ * Keep what was said in a note, or with null mark it as one that cannot be written out, so it
+ * is not handed out again. Sending the same transcript twice changes nothing. Returns the
+ * note's pod, or nothing if there is no such note.
+ */
+export async function saveTranscript(db: Db, noteId: number, text: string | null, now: Date): Promise<number | undefined> {
+  const [row] = await db.query<{ pod_id: number }>(
+    'update notes set transcript = $2, transcribed_at = $3, transcript_claimed_at = null where id = $1 returning pod_id',
+    [noteId, text, now],
+  );
+  return row?.pod_id;
+}
+
+/** A pod's recap, how many notes have been written out since it, and how many in all. */
+export async function recapState(
+  db: Db,
+  podId: number,
+): Promise<{ recap: string | null; newer: number; transcribed: number }> {
+  const [row] = await db.query<{ body: string | null; newer: number; transcribed: number }>(
+    `select r.body,
+       (select count(*)::int from notes n where n.pod_id = $1 and n.transcript <> '' and n.id > coalesce(r.upto_note_id, 0)) as newer,
+       (select count(*)::int from notes n where n.pod_id = $1 and n.transcript <> '') as transcribed
+     from (select 1) one left join pod_recaps r on r.pod_id = $1`,
+    [podId],
+  );
+  return { recap: row?.body ?? null, newer: row?.newer ?? 0, transcribed: row?.transcribed ?? 0 };
+}
+
+/** Ask for a pod's recap to be written. With a member, they are shown it at their front desk when it arrives. */
+export async function wantRecap(db: Db, podId: number, memberId: number | null, now: Date): Promise<void> {
+  await db.query('update pods set recap_wanted_at = coalesce(recap_wanted_at, $2) where id = $1', [podId, now]);
+  if (memberId !== null) {
+    await db.query('insert into recap_waiting (pod_id, member_id, asked_at) values ($1, $2, $3) on conflict do nothing', [podId, memberId, now]);
+  }
+}
+
+/** A recap that is waiting to be written: what the pod said since its last one. */
+export interface PendingRecap {
+  podId: number;
+  guildId: string;
+  podName: string;
+  /** The recap before this one, to carry on from. */
+  previous: string | null;
+  /** The latest note included. It is sent back with the recap, so the bot knows what the recap covers. */
+  upto: number;
+  notes: { nickname: string | null; sentAt: Date; text: string }[];
+}
+
+/** How many of a pod's latest notes go into a recap. */
+const RECAP_NOTES = 60;
+
+/** Hand out the recaps that are wanted and have something new to go on, and hold them for a few minutes. */
+export async function claimPendingRecaps(db: Db, now: Date): Promise<PendingRecap[]> {
+  const pods = await db.query<{ id: number; guild_id: string; name: string; previous: string | null; upto: number }>(
+    `update pods p set recap_claimed_at = $1
+     from (
+       select p2.id, r.body as previous, coalesce(r.upto_note_id, 0) as upto
+       from pods p2 left join pod_recaps r on r.pod_id = p2.id
+       where p2.recap_wanted_at is not null and p2.closed_at is null
+         and (p2.recap_claimed_at is null or p2.recap_claimed_at < $2)
+         and exists (select 1 from notes n where n.pod_id = p2.id and n.transcript <> '' and n.id > coalesce(r.upto_note_id, 0))
+     ) due
+     where p.id = due.id returning p.id, p.guild_id, p.name, due.previous, due.upto`,
+    [now, new Date(now.getTime() - CLAIM_MS)],
+  );
+  const result: PendingRecap[] = [];
+  for (const pod of pods) {
+    const notes = await db.query<{ id: number; nickname: string | null; sent_at: Date | string; transcript: string }>(
+      `select * from (
+         select n.id, m.nickname, n.sent_at, n.transcript from notes n join members m on m.id = n.member_id
+         where n.pod_id = $1 and n.transcript <> '' and n.id > $2 order by n.id desc limit $3
+       ) latest order by id`,
+      [pod.id, pod.upto, RECAP_NOTES],
+    );
+    result.push({
+      podId: pod.id,
+      guildId: pod.guild_id,
+      podName: pod.name,
+      previous: pod.previous,
+      upto: notes.at(-1)?.id ?? pod.upto,
+      notes: notes.map((note) => ({ nickname: note.nickname, sentAt: new Date(note.sent_at), text: note.transcript })),
+    });
+  }
+  return result.sort((a, b) => a.podId - b.podId);
+}
+
+/**
+ * Keep a pod's recap. Returns the server it is in and the front desks of the newcomers who
+ * were waiting for it, who are then no longer waiting; or nothing if there is no such open pod.
+ */
+export async function saveRecap(
+  db: Db,
+  podId: number,
+  body: string,
+  upto: number,
+  now: Date,
+): Promise<{ guildId: string; desks: string[] } | undefined> {
+  return db.transaction(async (tx) => {
+    const [pod] = await tx.query<{ guild_id: string }>(
+      'update pods set recap_wanted_at = null, recap_claimed_at = null where id = $1 and closed_at is null returning guild_id',
+      [podId],
+    );
+    if (!pod) return undefined;
+    await tx.query(
+      `insert into pod_recaps (pod_id, body, upto_note_id, written_at) values ($1, $2, $3, $4)
+       on conflict (pod_id) do update set body = excluded.body, upto_note_id = excluded.upto_note_id, written_at = excluded.written_at`,
+      [podId, body, upto, now],
+    );
+    const waiting = await tx.query<{ desk_channel_id: string | null }>(
+      `delete from recap_waiting w using members m where w.pod_id = $1 and m.id = w.member_id returning m.desk_channel_id`,
+      [podId],
+    );
+    return { guildId: pod.guild_id, desks: waiting.flatMap((row) => (row.desk_channel_id ? [row.desk_channel_id] : [])) };
+  });
 }
 
 // ---- Signing up again ----
@@ -1979,6 +2168,8 @@ export async function wipeGuild(db: Db, guildId: string): Promise<number> {
     await tx.query(`delete from notes where pod_id in (${pods})`, [guildId]);
     await tx.query('delete from prompts where guild_id = $1', [guildId]);
     await tx.query(`delete from pod_prompts where pod_id in (${pods})`, [guildId]);
+    await tx.query(`delete from recap_waiting where pod_id in (${pods})`, [guildId]);
+    await tx.query(`delete from pod_recaps where pod_id in (${pods})`, [guildId]);
     await tx.query(`delete from seats where pod_id in (${pods})`, [guildId]);
     await tx.query('delete from pods where guild_id = $1', [guildId]);
     const forgotten = await tx.query('delete from members where guild_id = $1 returning id', [guildId]);
@@ -1992,8 +2183,8 @@ export async function wipeGuild(db: Db, guildId: string): Promise<number> {
     );
     if (left?.rows === 0) {
       await tx.query(
-        `truncate table keep_picks, member_reports, blocks, answers, note_copies, notes, prompts, pod_prompts, seats, pods, members
-         restart identity`,
+        `truncate table keep_picks, member_reports, blocks, answers, note_copies, notes, prompts, pod_prompts, recap_waiting,
+           pod_recaps, seats, pods, members restart identity`,
       );
     }
     return forgotten.length;

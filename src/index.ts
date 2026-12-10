@@ -9,6 +9,7 @@ import {
   handleSurveyForm,
   handleSurveyStart,
 } from './checkins.js';
+import { createApi } from './api.js';
 import { handleHelp, handlePilot, helpCommand, pilotCommand } from './commands.js';
 import { loadConfig } from './config.js';
 import { DESK_REPORT } from './desk.js';
@@ -51,6 +52,7 @@ import {
 import { handleBlockReaction, handleBlockReactionRemoved } from './safety.js';
 import { refreshIntakeMessage } from './setup.js';
 import { nudgeUnfinishedSignUps } from './signUpNudge.js';
+import { setTranscripts } from './transcripts.js';
 import { buildDigest, notifyStaff } from './staff.js';
 import { BACK_BUTTON } from './waiting.js';
 
@@ -58,6 +60,8 @@ const config = loadConfig();
 const db = connect(config.databaseUrl, config.databaseCaFile);
 const applied = await migrate(db);
 if (applied.length > 0) console.log(`Database updated: ${applied.join(', ')}.`);
+// Voice notes are transcribed only when a token is set for the transcriber.
+setTranscripts(config.transcriptApiToken !== null);
 
 const client = new Client({
   intents: [
@@ -174,6 +178,15 @@ async function tick(): Promise<void> {
 
 client.once(Events.ClientReady, (ready) => {
   console.log(`Ready as ${ready.user.tag} in ${ready.guilds.cache.size} server(s).`);
+  if (config.warning) {
+    console.error(config.warning);
+    for (const guild of ready.guilds.cache.values()) guarded(`warn staff in ${guild.name}`, () => notifyStaff(guild, db, config.warning ?? ''));
+  }
+  if (config.transcriptApiToken !== null) {
+    createApi({ token: config.transcriptApiToken, db, guildOf: (guildId) => client.guilds.cache.get(guildId) }).listen(config.port, () =>
+      console.log(`The transcriber's API is listening on port ${config.port}.`),
+    );
+  }
   for (const guild of ready.guilds.cache.values()) {
     guarded(`register commands in ${guild.name}`, () => registerCommands(guild));
     // Put back any member rooms that went missing while the bot was offline, then catch up on them.

@@ -40,6 +40,7 @@ import { settlePods } from './placement.js';
 import { fetchRoom } from './rooms.js';
 import { AGE_BANDS, GENDERS, type Gender, type Settings } from './settings.js';
 import { notifyStaff } from './staff.js';
+import { TRANSCRIPT_NOTICE, transcriptsOn } from './transcripts.js';
 import { INACTIVE_AFTER_DAYS, SIGN_UP_WITHIN_DAYS } from './waiting.js';
 import { PRIVACY_NOTE } from './wording.js';
 
@@ -76,7 +77,8 @@ export function intakeMessage(): MessageCreateOptions {
       '',
       STAY_ACTIVE,
       '',
-      PRIVACY_NOTE,
+      // People are told before they record anything, if what they record is written out and kept.
+      transcriptsOn() ? `${PRIVACY_NOTE} ${TRANSCRIPT_NOTICE}` : PRIVACY_NOTE,
     ].join('\n'),
     components: [
       new ActionRowBuilder<ButtonBuilder>().addComponents(

@@ -379,6 +379,38 @@ const MIGRATIONS: { name: string; statements: string[] }[] = [
       `alter table intake_nudges add column last_call_at timestamptz`,
     ],
   },
+  {
+    name: '020_transcripts_and_recaps',
+    statements: [
+      // What was said in a voice note, written out by the transcriber that staff run. A note
+      // is settled once it has a transcript or has been given up on, and while one is being
+      // worked on it is held for a few minutes so it is not handed out twice.
+      `alter table notes add column transcript text`,
+      `alter table notes add column transcribed_at timestamptz`,
+      `alter table notes add column transcript_claimed_at timestamptz`,
+      `create index notes_untranscribed on notes (id) where transcribed_at is null`,
+      // Notes from before transcribing was turned on are left alone.
+      `alter table guild_settings add column transcripts_from timestamptz`,
+      // A short account of what a pod has been talking about, for someone who joins it.
+      `create table pod_recaps (
+        pod_id integer primary key references pods (id),
+        body text not null,
+        upto_note_id integer not null,
+        written_at timestamptz not null
+      )`,
+      `alter table pod_recaps enable row level security`,
+      `alter table pods add column recap_wanted_at timestamptz`,
+      `alter table pods add column recap_claimed_at timestamptz`,
+      // Newcomers who are to be shown their pod's recap as soon as it is written.
+      `create table recap_waiting (
+        pod_id integer not null references pods (id),
+        member_id integer not null references members (id),
+        asked_at timestamptz not null,
+        primary key (pod_id, member_id)
+      )`,
+      `alter table recap_waiting enable row level security`,
+    ],
+  },
 ];
 
 export async function migrate(db: Db): Promise<string[]> {

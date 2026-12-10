@@ -3,6 +3,7 @@ import type { Db } from './db/client.js';
 import { podName, podRoster, setCardMessage, setWaitingMessage, type PodMate } from './db/store.js';
 import { podTitle } from './podNames.js';
 import { POD_ROOM_NAME, fetchRoom, hostRoomName } from './rooms.js';
+import { TRANSCRIPT_NOTICE, transcriptsOn } from './transcripts.js';
 import { formatDuration } from './voice.js';
 
 /** The pinned message that shows a member who is in their pod and when each last spoke. */
@@ -22,6 +23,7 @@ export function renderPodCard(
     '**Your pod**',
     ...lines,
     '',
+    ...(transcriptsOn() ? [TRANSCRIPT_NOTICE] : []),
     `Hold the microphone button to record a voice note of up to ${formatDuration(noteCapSeconds)}. ` +
       'Everyone above hears it, and you hear theirs here. Someone who joins later hears the pod’s recent notes too. Typed messages are removed.',
     // The host has no front desk. Their card says what they are here as.

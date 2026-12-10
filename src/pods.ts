@@ -41,6 +41,7 @@ import { refreshPodCards } from './podCard.js';
 import { pinging } from './notify.js';
 import { podNumbers, podTitle } from './podNames.js';
 import { exampleLine } from './prompts.js';
+import { offerRecap } from './transcripts.js';
 import { seeded } from './random.js';
 import { fetchRoom } from './rooms.js';
 import type { Settings } from './settings.js';
@@ -276,6 +277,8 @@ export async function welcomeNewcomers(guild: Guild, db: Db, newcomers: Newcomer
       ].join('\n');
       // The mention tells them the moment they have a pod.
       await room.send(pinging(mate.userId, words));
+      // And, when voice notes are transcribed, a few lines at their front desk on what the pod has been talking about.
+      await offerRecap(guild, db, podId, mate, new Date());
     } catch (error) {
       console.error(`Pod ${podId}: could not welcome a newcomer:`, error);
     }

@@ -31,6 +31,7 @@ Each member uses two channels, and Discord allows 500 a server, so one server ho
 - **First pods.** When the launch number of people have signed up, everyone waiting is placed into pods and the pods open, without staff doing anything. Half the pods are single-gender and half mixed, chosen at random. Mixed pods are balanced. Half of each kind aim for a narrow age range. Anyone left over after the full pods starts a pod as described next.
 - **After the first pods.** Pods keep opening, so nobody waits for a whole pod's worth of people. Someone waiting takes a free seat in a pod they fit. Otherwise, as soon as two people are waiting who can sit together, they start a pod: it opens straight away with the other seats free, and fills as more people sign up. Its first members decide its kind: people of one gender start a single-gender pod, which then takes only that gender, and a balanced mix starts a mixed pod, which stays balanced as it fills. Whichever group seats more of the people waiting is the one started. One man and one woman are never started as a pair; each waits for someone they can start with. A pod that is still filling shows as such in the staff channel and the digest, and is not flagged as quiet for being small. The starting number is the `pod_starts_at` setting; setting it to the pod size means pods only ever open full.
 - **A fresh start that keeps what works.** `/pilot fresh-start` is for when sign-up has changed and one or two pods are going well. Staff name the pods to keep. Those stay exactly as they are: the same members together, the same rooms, everything that was said. Every other pod is closed, and everyone who signed up the old way has their sign-up taken back, so they sign up again with the new form; they get one direct message saying so. Their record is kept, so reports and removals still show. Anyone who had already signed up the new way is only placed again. Members of a kept pod who still have a made-up name are asked at their front desk for the first name they go by, which they can set once, and their pod is told. Nobody is removed from the server. Run without `server_name`, the command only shows what it would do.
+- **Transcripts and recaps.** When staff run a transcriber (see below), every voice note sent from then on is written out and kept, and each pod has a short recap of what it has been talking about. Someone who joins a pod is shown the recap at their front desk: straight away if the one on hand is up to date, and otherwise a minute or two later, when a new one has been written. A recap is also rewritten after every ten more notes, so one is usually ready. While this is on, the sign-up message and every pod card say that voice notes are transcribed and kept. Erasing a member takes what they said out of the transcripts and drops any recap that drew on it. With no transcriber set up, none of this happens.
 - **Taking turns.** One person can send two voice notes in a row. A third is held back, and they are told why, until someone else in the pod has spoken or half an hour has passed since their last. Their hello does not count, and the host is exempt. Both numbers are settings (`notes_in_a_row`, where 0 means no limit, and `cooldown_minutes`).
 - **Joining a pod that is already talking.** Someone who takes a seat in an open pod is first played the pod's 20 most recent voice notes, oldest first, under the names of the people who sent them, so they arrive in a conversation and not an empty room. Then the pod is played their hello, and they are welcomed, with the pod's latest daily prompt to answer if it has had one. Only notes from people who are in the pod now are played: not those of anyone who has left or been removed. Each replayed note counts as a copy like any other, so reactions, mute, reports and erasing all work on it. The pod card tells every member that someone who joins later hears the pod's recent notes. A host put into pods that are already talking is played the same.
 - **Pods.** Voice notes are relayed between pod-mates. Typed messages, links and notes over the limit are removed, and so is anything a staff account posts in a member's room. If the bot cannot remove a message, it says so in the staff channel. At start-up and every ten minutes the bot also goes back over each room: a typed message it missed is removed, and a voice note it missed, for example while it was restarting, is passed on late. Emoji reactions are mirrored. A pinned pod card shows who is in the pod and when each last spoke.
@@ -109,6 +110,29 @@ The bot needs no web address or port: it is a single always-on process and a dat
    `https://discord.com/oauth2/authorize?client_id=APPLICATION_ID&scope=bot+applications.commands&permissions=4011261889608818`
 
 Every push to `main` deploys the new version. The token and the database address stay in Railway's variables and are never put in the repository.
+
+## The transcriber
+
+Transcripts and recaps are written by a separate program, the transcriber, which staff run themselves. The bot does no speech-to-text and calls no outside service. The transcriber cannot be reached from outside, so it calls the bot, over HTTPS, with a secret token.
+
+To turn it on:
+
+1. Make a long random secret, at least 32 characters. Add it to the bot's variables as `TRANSCRIPT_API_TOKEN`. Give the same value to the transcriber, directly; it is never written in chat, in the repository or in a log.
+2. Give the bot a public address. On Railway: add a variable `PORT` set to `8080`, then in the service's **Settings → Networking** generate a domain for port 8080.
+3. Give the transcriber that address.
+
+Every request but the health check must carry `Authorization: Bearer <token>`. Bodies and answers are JSON. An error comes back as `{ "error": "…" }` with a 400, 401 or 404.
+
+| Request | What it does |
+| --- | --- |
+| `GET /health` | `{ "ok": true }`. No token needed. For the host to check that the bot is up |
+| `GET /v1/notes/pending?limit=10` | The voice notes waiting to be written out, oldest first, 25 at most: `{ "notes": [{ "id", "pod", "podNumber", "by", "seconds", "sentAt", "audio" }] }`. `by` is the sender's name in the pod and `audio` is the path to fetch. Each note returned is held for ten minutes, so asking again does not return it; one that is never finished comes back after that. Transcribing starts the first time this is asked, and notes from before then are left alone |
+| `GET /v1/notes/{id}/audio` | The note's audio, an Ogg file with Opus sound, 60 seconds at most. A 404 means every copy has gone from Discord; the note is then given up on and not offered again |
+| `POST /v1/notes/{id}/transcript` | Body `{ "text": "what was said" }`, 5000 characters at most. An empty text means nothing was said. Sending the same note twice is harmless |
+| `GET /v1/recaps/pending` | The recaps that are wanted: `{ "recaps": [{ "pod", "podNumber", "previous", "upto", "notes": [{ "by", "sentAt", "text" }] }] }`. `notes` is what the pod has said since its last recap, 60 notes at most, and `previous` is that last recap, or null. Each is held for ten minutes. A pod is listed when someone has joined it and its recap is out of date, or ten more notes have been written out since the last one |
+| `POST /v1/pods/{pod}/recap` | Body `{ "text": "two to four sentences", "upto": 123 }`, where `upto` is the number that came with the request. The bot keeps it and shows it to whoever was waiting for it. Answers `{ "ok": true, "shownTo": 1 }` |
+
+A transcriber's loop, every minute or so: ask for pending notes; for each, fetch the audio, write it out and post the words; then ask for pending recaps and post one for each.
 
 ## Staff commands
 
@@ -190,6 +214,8 @@ The tests use an in-process Postgres, so nothing needs installing. To run them a
 | `src/commands.ts` | The `/pilot` staff command |
 | `src/setup.ts` | Making the shared channels, the reports channel and the inactive role |
 | `src/reset.ts` | Starting the pilot again |
+| `src/transcripts.ts` | Showing a newcomer their pod's recap, and asking for a new one when it is out of date |
+| `src/api.ts` | The transcriber's API: handing out voice notes, and taking back transcripts and recaps |
 | `src/restart.ts` | A fresh start that keeps the pods staff name and has everyone else sign up again |
 | `src/realName.ts` | Asking members with a made-up name for the first name they go by |
 | `src/members.ts` | A member's two rooms, and tidying up when they leave, are removed or are erased |
