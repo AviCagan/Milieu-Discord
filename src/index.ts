@@ -35,6 +35,7 @@ import { handleBack, runHabitSweep } from './habit.js';
 import { handleJoin, handleLeave, syncRooms } from './members.js';
 import { PROMPTS_FORM_PREFIX, handlePromptsForm } from './promptList.js';
 import { sendDailyPrompts, sendDuePrompts } from './prompts.js';
+import { DESK_NAME, DESK_NAME_FORM, handleDeskNameForm, handleDeskNameStart } from './realName.js';
 import { catchUpRooms, handleRoomMessage, mirrorReaction } from './relay.js';
 import {
   REPORT_ACT_PREFIX,
@@ -97,6 +98,10 @@ async function routeInteraction(interaction: Interaction): Promise<void> {
     await handleNameForm(interaction, db);
   } else if (interaction.isButton() && interaction.customId === BACK_BUTTON) {
     await handleBack(interaction, db);
+  } else if (interaction.isButton() && interaction.customId === DESK_NAME) {
+    await handleDeskNameStart(interaction, db);
+  } else if (interaction.isModalSubmit() && interaction.customId === DESK_NAME_FORM) {
+    await handleDeskNameForm(interaction, db);
   } else if (interaction.isButton() && interaction.customId === DESK_REPORT) {
     await handleReportStart(interaction, db);
   } else if (interaction.isStringSelectMenu() && interaction.customId === REPORT_WHO) {

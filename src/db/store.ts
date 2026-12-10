@@ -1832,13 +1832,16 @@ export async function eraseMember(db: Db, memberId: number): Promise<void> {
 export async function signUpProgress(
   db: Db,
   guildId: string,
-): Promise<Map<string, { signedUp: boolean; removed: boolean; answeredForm: boolean }>> {
-  const rows = await db.query<{ user_id: string; signed_up: boolean; removed: boolean; answered: boolean }>(
-    `select user_id, signed_up_at is not null as signed_up, removed_at is not null as removed, gender is not null as answered
+): Promise<Map<string, { signedUp: boolean; removed: boolean; answeredForm: boolean; again: boolean }>> {
+  const rows = await db.query<{ user_id: string; signed_up: boolean; removed: boolean; answered: boolean; again: boolean }>(
+    `select user_id, signed_up_at is not null as signed_up, removed_at is not null as removed, gender is not null as answered,
+       restarted_at is not null as again
      from members where guild_id = $1`,
     [guildId],
   );
-  return new Map(rows.map((row) => [row.user_id, { signedUp: row.signed_up, removed: row.removed, answeredForm: row.answered }]));
+  return new Map(
+    rows.map((row) => [row.user_id, { signedUp: row.signed_up, removed: row.removed, answeredForm: row.answered, again: row.again }]),
+  );
 }
 
 /** Everyone in this server who has already been sent the reminder, whether or not it reached them. */
@@ -1853,6 +1856,58 @@ export async function recordSignUpNudge(db: Db, guildId: string, userId: string,
      on conflict (guild_id, user_id) do nothing`,
     [guildId, userId, now, reached],
   );
+}
+
+// ---- Signing up again ----
+
+/** Open pods, by their numbers. */
+export async function openPodNames(db: Db, guildId: string): Promise<{ podId: number; name: string }[]> {
+  const rows = await db.query<{ id: number; name: string }>('select id, name from pods where guild_id = $1 and closed_at is null order by id', [
+    guildId,
+  ]);
+  return rows.map((row) => ({ podId: row.id, name: row.name }));
+}
+
+/**
+ * Everyone here who has signed up, or has started to: the people a fresh start is about.
+ * Not the host, not anyone who has left, and not anyone staff removed for good, who stays removed.
+ */
+export async function everyoneSigningUp(db: Db, guildId: string): Promise<Member[]> {
+  const rows = await db.query<MemberRow>(
+    `select * from members
+     where guild_id = $1 and left_at is null and removed_at is null and not host
+       and (signed_up_at is not null or gender is not null or room_channel_id is not null)
+     order by id`,
+    [guildId],
+  );
+  return rows.map(toMember);
+}
+
+/**
+ * Take back someone's sign-up, so that they sign up again from the start. What they answered,
+ * their name, picture and hello go. Their record stays, and with it any reports, removals and
+ * blocks, so staff still see what came before. They are due the reminder to sign up once more.
+ */
+export async function takeBackSignUp(db: Db, memberId: number, now: Date): Promise<void> {
+  await db.transaction(async (tx) => {
+    await tx.query(`update seats set left_at = now(), left_reason = 'signing up again' where member_id = $1 and left_at is null and not host`, [
+      memberId,
+    ]);
+    await tx.query(
+      'delete from intake_nudges n using members m where m.id = $1 and n.guild_id = m.guild_id and n.user_id = m.user_id',
+      [memberId],
+    );
+    await tx.query(
+      `update members set
+         signed_up_at = null, nickname = null, avatar = null, gender = null, age_band = null, interests = null,
+         adult_confirmed_at = null, room_channel_id = null, desk_channel_id = null, waiting_message_id = null,
+         inactive_since = null, nickname_offers = null,
+         hello_channel_id = null, hello_message_id = null, hello_seconds = null, hello_note_id = null,
+         restarted_at = $2
+       where id = $1`,
+      [memberId, now],
+    );
+  });
 }
 
 // ---- Starting again ----

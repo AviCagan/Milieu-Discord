@@ -44,6 +44,7 @@ import { MAX_PROMPT_LENGTH, PROMPTS_GROUP, handlePromptList, promptsForm } from 
 import { latestVoiceNoteBy, sendDuePrompts } from './prompts.js';
 import { buildExport } from './export.js';
 import { resetPilot } from './reset.js';
+import { describeRestart, planRestart, restartPilot } from './restart.js';
 import { prepareServer } from './setup.js';
 import { MAX_TEXT_SETTING, numberSettingProblem, parseInterests, type NumberSetting, type Settings } from './settings.js';
 import { buildDigest, notifyStaff, podLabel, splitMessage } from './staff.js';
@@ -223,6 +224,15 @@ export const pilotCommand = (() => {
       .setDescription('Start again: delete every member room and pod and forget every sign-up')
       .addStringOption((option) =>
         option.setName('server_name').setDescription('Type this server\'s name to confirm. This cannot be undone.').setRequired(true),
+      ),
+  );
+  command.addSubcommand((sub) =>
+    sub
+      .setName('fresh-start')
+      .setDescription('Have everyone sign up again with the new form, keeping the pods you name exactly as they are')
+      .addStringOption((option) => option.setName('keep_pods').setDescription('The numbers of the pods to keep, such as 522 or 522, 547'))
+      .addStringOption((option) =>
+        option.setName('server_name').setDescription('Leave empty to see what would happen. Type this server\'s name to do it.'),
       ),
   );
   command.addSubcommand((sub) =>
@@ -690,6 +700,38 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
       // Discord stops accepting edits to a reply after fifteen minutes, so the staff channel gets it too.
       await interaction.editReply(done).catch(() => undefined);
       await notifyStaff(guild, db, done);
+      return;
+    }
+
+    case 'fresh-start': {
+      const keep = (interaction.options.getString('keep_pods') ?? '').split(/[\s,]+/).filter(Boolean);
+      const confirmed = interaction.options.getString('server_name')?.trim();
+      if (confirmed !== guild.name) {
+        // Without the server's name this only shows what would happen.
+        const [first, ...rest] = splitMessage(
+          `${describeRestart(await planRestart(db, guild.id, keep))}\n\n` +
+            (confirmed ? `Nothing was changed. To go ahead, type the server's name exactly: ${guild.name}` : `Nothing has been changed. To go ahead, run this again with \`server_name\` set to: ${guild.name}`),
+        );
+        await interaction.editReply({ content: first ?? '', allowedMentions: { parse: [] } });
+        for (const part of rest) await interaction.followUp({ content: part, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+        return;
+      }
+      await interaction.editReply('Starting afresh. This can take a few minutes.');
+      const result = await oneAtATime(guild.id, () => restartPilot(guild, db, keep, new Date()));
+      const done =
+        result.plan.unknown.length > 0
+          ? describeRestart(result.plan)
+          : `**Fresh start done.**\n${describeRestart(result.plan)}` +
+            (result.asked > 0 ? `\n${result.asked} member(s) of the kept pods have been asked for their first name.` : '');
+      // Discord stops accepting edits to a reply after fifteen minutes, so the staff channel gets it too.
+      const [first, ...rest] = splitMessage(done);
+      await interaction.editReply({ content: first ?? '', allowedMentions: { parse: [] } }).catch(() => undefined);
+      for (const part of rest) await interaction.followUp({ content: part, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => undefined);
+      if (result.plan.unknown.length === 0) {
+        await notifyStaff(guild, db, done);
+        // The people who had already signed up the new way are placed again.
+        await settlePods(guild, db);
+      }
       return;
     }
 

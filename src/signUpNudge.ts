@@ -16,8 +16,18 @@ export const NUDGES_PER_PASS = 5;
 const CANNOT_MESSAGE_USER = 50007;
 const OPENING_DMS_TOO_FAST = 40003;
 
-/** The reminder itself. Someone who answered the form but stopped there is told how close they are. */
-export function signUpNudge(serverName: string, intakeChannelId: string, answeredForm: boolean): string {
+/**
+ * The reminder itself. Someone who answered the form but stopped there is told how close they
+ * are. Someone whose earlier sign-up was taken back, because sign-up changed, is told that.
+ */
+export function signUpNudge(serverName: string, intakeChannelId: string, answeredForm: boolean, again = false): string {
+  if (again && !answeredForm) {
+    return (
+      `Hi! **${serverName}** has a new, shorter way to sign up, and everyone is signing up again with it. ` +
+      `You give the first name you go by, answer a few quick questions and record a short voice note to say hello: ` +
+      `press **Get started** in <#${intakeChannelId}>. If it is not for you any more, no problem at all. This is the only reminder you will get.`
+    );
+  }
   return answeredForm
     ? `Hi! You are nearly there in **${serverName}**: you answered the questions, but have not finished. All that is left is to pick a picture and record a short voice note to say hello. ` +
         `Press **Get started** in <#${intakeChannelId}> to carry on where you left off. This is the only reminder you will get.`
@@ -50,7 +60,8 @@ export async function nudgeUnfinishedSignUps(guild: Guild, db: Db, now: Date): P
 
   for (const person of due.slice(0, NUDGES_PER_PASS)) {
     try {
-      await person.send(signUpNudge(guild.name, intakeChannelId, progress.get(person.id)?.answeredForm ?? false));
+      const reached = progress.get(person.id);
+      await person.send(signUpNudge(guild.name, intakeChannelId, reached?.answeredForm ?? false, reached?.again ?? false));
       await recordSignUpNudge(db, guild.id, person.id, now, true);
       tally.sent += 1;
     } catch (error) {

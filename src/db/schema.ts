@@ -360,6 +360,14 @@ const MIGRATIONS: { name: string; statements: string[] }[] = [
       `alter table daily_prompts add column example text`,
     ],
   },
+  {
+    name: '018_sign_up_again',
+    statements: [
+      // Set when staff have everyone sign up again with a new form. The person's record, and
+      // with it any reports and removals, is kept; this marks that their sign-up was taken back.
+      `alter table members add column restarted_at timestamptz`,
+    ],
+  },
 ];
 
 export async function migrate(db: Db): Promise<string[]> {

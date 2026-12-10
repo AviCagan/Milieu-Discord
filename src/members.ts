@@ -2,6 +2,7 @@ import { PermissionFlagsBits, type Guild, type GuildMember } from 'discord.js';
 import type { Db } from './db/client.js';
 import {
   REMOVED_BY_STAFF,
+  copiesOf,
   countRemoval,
   endSeat,
   ensureMember,
@@ -15,6 +16,7 @@ import {
   openSeat,
   podRoster,
   setDesk,
+  setHello,
   setInactive,
   setNickname,
   setRemoved,
@@ -23,8 +25,9 @@ import {
   type Member,
 } from './db/store.js';
 import { deskMenu } from './desk.js';
+import { loadNote } from './history.js';
 import { stopHosting, syncHost } from './host.js';
-import { cleanName } from './nicknames.js';
+import { avatarUrl, cleanName } from './nicknames.js';
 import { tellAtDesk } from './notify.js';
 import { refreshPodCards } from './podCard.js';
 import { oneAtATime, settlePods } from './placement.js';
@@ -32,7 +35,7 @@ import { setInactiveRoleFor } from './roles.js';
 import { POD_ROOM_NAME, WAITING_ROOM_NAME, createDesk, createPodRoom, deleteRoom, fetchRoom } from './rooms.js';
 import { notifyStaff } from './staff.js';
 import { refreshWaitingRooms } from './waiting.js';
-import { forgetWebhook } from './webhooks.js';
+import { forgetWebhook, sendVoiceNote } from './webhooks.js';
 
 /**
  * Staff cannot join a pod: an administrator can see every channel, so they could never be
@@ -135,12 +138,33 @@ export async function handleJoin(guildMember: GuildMember, db: Db): Promise<void
 export async function resetPodRoom(guild: Guild, db: Db, memberId: number, note: string): Promise<void> {
   const member = await memberById(db, memberId);
   if (!member) return;
+  // Their hello is a recording in the room that is about to go, so its audio is taken out first.
+  const hello =
+    member.hello && member.nickname !== null && member.avatar !== null
+      ? await loadNote(guild, [
+          { channelId: member.hello.channelId, messageId: member.hello.messageId },
+          ...(member.hello.noteId ? await copiesOf(db, member.hello.noteId) : []),
+        ]).catch(() => null)
+      : null;
   if (member.roomChannelId) {
     forgetWebhook(member.roomChannelId);
     await deleteRoom(guild, member.roomChannelId);
     await setRoom(db, member.id, null);
   }
   await ensureRooms(guild, db, { ...member, roomChannelId: null }, note);
+  if (hello && member.hello && member.nickname !== null && member.avatar !== null) {
+    // And put in the new room, so their next pod can still be played it.
+    const room = await fetchRoom(guild, (await memberById(db, memberId))?.roomChannelId ?? null);
+    try {
+      if (room) {
+        await room.send({ content: 'Your hello, kept from before. Your next pod hears it when you join. Record a new one here to replace it.', allowedMentions: { parse: [] } });
+        const messageId = await sendVoiceNote(room, { username: member.nickname, avatarURL: avatarUrl(member.avatar) }, hello);
+        await setHello(db, member.id, { channelId: room.id, messageId, seconds: member.hello.seconds });
+      }
+    } catch (error) {
+      console.error(`Could not carry member ${memberId}'s hello to their new room:`, error);
+    }
+  }
   await refreshWaitingRooms(guild, db);
 }
 
