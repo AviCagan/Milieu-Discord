@@ -12,6 +12,7 @@ import {
 import { createApi } from './api.js';
 import { handleHelp, handlePilot, helpCommand, pilotCommand } from './commands.js';
 import { loadConfig } from './config.js';
+import { handleDirectMessage } from './departures.js';
 import { DESK_REPORT } from './desk.js';
 import { connect } from './db/client.js';
 import { migrate } from './db/schema.js';
@@ -70,8 +71,11 @@ const client = new Client({
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.MessageContent,
     GatewayIntentBits.GuildMessageReactions,
+    // For replies from people the bot has messaged, such as someone asked why they left.
+    GatewayIntentBits.DirectMessages,
   ],
-  partials: [Partials.Message, Partials.Reaction, Partials.GuildMember],
+  // A direct message arrives in a channel the bot may not have seen yet, so channels can be partial.
+  partials: [Partials.Message, Partials.Reaction, Partials.GuildMember, Partials.Channel],
 });
 
 /** Has `/pilot setup` been run here? Until then the bot leaves the server alone. */
@@ -214,7 +218,10 @@ client.on(Events.GuildMemberAdd, (member) =>
 );
 
 client.on(Events.GuildMemberRemove, (member) =>
-  guarded('tidy up after a member left', () => handleLeave(member.guild, member.id, db)),
+  guarded('tidy up after a member left', async () => {
+    if (!(await isSetUp(member.guild.id))) return;
+    await handleLeave(member.guild, member.id, db, { username: member.user?.username ?? null, bot: member.user?.bot ?? false });
+  }),
 );
 
 client.on(Events.InteractionCreate, (interaction) => {
@@ -228,7 +235,16 @@ client.on(Events.InteractionCreate, (interaction) => {
   });
 });
 
-client.on(Events.MessageCreate, (message) => guarded('handle a message', () => handleRoomMessage(message, db)));
+client.on(Events.MessageCreate, (message) =>
+  guarded('handle a message', async () => {
+    // A direct message, such as a reply from someone asked why they left, goes to staff.
+    if (!message.inGuild()) {
+      await handleDirectMessage(message, db, (guildId) => client.guilds.cache.get(guildId));
+      return;
+    }
+    await handleRoomMessage(message, db);
+  }),
+);
 
 client.on(Events.MessageReactionAdd, (reaction, user) =>
   guarded('handle a reaction', async () => {

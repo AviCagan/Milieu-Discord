@@ -1,5 +1,6 @@
 import { MessageFlags, type ButtonInteraction, type Guild } from 'discord.js';
 import { postDueCheckins, remindCheckins } from './checkins.js';
+import { farewellBeforeRemoval, quietFarewell } from './departures.js';
 import type { Db } from './db/client.js';
 import {
   clearNudges,
@@ -65,9 +66,6 @@ async function tellPod(guild: Guild, db: Db, seat: SeatActivity): Promise<void> 
   }
 }
 
-const farewell = (serverName: string) =>
-  `You have been removed from **${serverName}** after ${INACTIVE_AFTER_DAYS} days without a voice note in your pod, and your seat has gone to someone else. ` +
-  'No hard feelings: you are welcome back whenever you have the time for it. Join again and sign up.';
 
 /**
  * Someone has gone quiet for too long: they are removed from the server, and their seat is
@@ -82,9 +80,9 @@ async function removeFromServer(guild: Guild, db: Db, seat: SeatActivity): Promi
   if (problem) return problem;
 
   const label = await podLabel(db, seat.podId);
-  // Told first, while the bot can still reach them. Someone whose direct messages are closed is removed all the same.
-  const account = await guild.members.fetch(member.userId).catch(() => null);
-  await account?.send(farewell(guild.name)).catch(() => undefined);
+  // Told first, while the bot can still reach them, with a link back and a request to say why.
+  // Someone whose direct messages are closed is removed all the same.
+  await farewellBeforeRemoval(guild, db, member.userId, 'quiet', (link) => quietFarewell(guild.name, INACTIVE_AFTER_DAYS, link));
   await endSeat(db, member.id, 'inactive');
   for (const channelId of [member.roomChannelId, member.deskChannelId]) {
     if (!channelId) continue;

@@ -57,5 +57,7 @@ export const INVITE_PERMISSIONS = [
     P.ManageGuild,
     // For staff removing someone from the server on a report.
     P.KickMembers,
+    // For a link that brings someone who left back in.
+    P.CreateInstantInvite,
   ]),
 ];

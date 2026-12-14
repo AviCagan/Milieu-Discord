@@ -81,6 +81,15 @@ export class FakeRoom {
     return this.posts.filter((posted) => !posted.deleted);
   }
 
+  /** Make an invite link to this channel, as Discord does when the bot is allowed to. */
+  createInvite = async () => {
+    if (!this.server.canCreateInvites) throw Object.assign(new Error('Missing Permissions'), { code: 50013 });
+    const code = `room${this.id}`;
+    const invite = { code, url: `https://discord.gg/${code}`, maxAge: 0, maxUses: 0, temporary: false, channelId: this.id };
+    this.server.invites.push(invite);
+    return invite;
+  };
+
   send = async (message: string | { content?: string; components?: unknown }) =>
     typeof message === 'string'
       ? this.handle(this.post(message))
@@ -228,6 +237,12 @@ export class FakeServer {
   readonly dmsClosed = new Set<string>();
   /** Set while Discord is refusing new direct messages because the bot is opening them too fast. */
   dmsTooFast = false;
+  /** Whether the bot has the Create Invite permission. */
+  canCreateInvites = false;
+  /** People who are in another server with the bot, so it can still message them after they leave this one. */
+  readonly sharesAnotherServer = new Set<string>();
+  /** The server's invite links. */
+  readonly invites: { code: string; url: string; maxAge: number; maxUses: number; temporary: boolean; channelId: string | null }[] = [];
 
   /** A channel made by hand, such as the staff channel. */
   addRoom(): FakeRoom {
@@ -263,7 +278,24 @@ export class FakeServer {
     const guild = {
       id: this.id,
       name: 'Test server',
-      client: { user: { id: this.botId } },
+      client: {
+        user: { id: this.botId },
+        users: {
+          // A direct message by account id. Discord only lets a bot message someone who shares a
+          // server with it, so once a person has left this one it fails, unless they share another.
+          send: async (userId: string, message: string | { content: string }) => {
+            const reachable = server.people.has(userId) || server.sharesAnotherServer.has(userId);
+            if (!reachable || server.dmsClosed.has(userId)) {
+              throw Object.assign(new Error('Cannot send messages to this user'), { code: 50007 });
+            }
+            server.dms.push({ userId, content: typeof message === 'string' ? message : message.content });
+          },
+        },
+      },
+      vanityURLCode: null,
+      invites: {
+        fetch: async () => new Map(server.invites.map((invite) => [invite.code, invite])),
+      },
       roles: {
         everyone: { id: 'everyone' },
         fetch: async (id: string) =>

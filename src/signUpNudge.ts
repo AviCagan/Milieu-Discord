@@ -1,6 +1,7 @@
 import type { Guild, GuildMember } from 'discord.js';
 import type { Db } from './db/client.js';
 import { getGuildSettings, recordLastCall, recordSignUpNudge, signUpProgress, signUpReminders } from './db/store.js';
+import { farewellBeforeRemoval, neverSignedUpFarewell } from './departures.js';
 import { canTakePart, handleLeave, kickFromServer, kickProblem } from './members.js';
 import { notifyStaff } from './staff.js';
 import { SIGN_UP_WITHIN_DAYS } from './waiting.js';
@@ -108,7 +109,14 @@ export async function nudgeUnfinishedSignUps(guild: Guild, db: Db, now: Date): P
   );
   let stuck: string | null = null;
   for (const { person } of leaving.slice(0, REMOVALS_PER_PASS)) {
-    const problem = (await kickProblem(guild, person.id)) ?? (await kickFromServer(guild, person.id));
+    const cannot = await kickProblem(guild, person.id);
+    if (cannot) {
+      stuck = cannot;
+      continue;
+    }
+    // Told first, while the bot can still reach them, with a link back and a request to say why.
+    await farewellBeforeRemoval(guild, db, person.id, 'never signed up', (link) => neverSignedUpFarewell(guild.name, SIGN_UP_WITHIN_DAYS, link));
+    const problem = await kickFromServer(guild, person.id);
     if (problem) {
       stuck = problem;
       continue;

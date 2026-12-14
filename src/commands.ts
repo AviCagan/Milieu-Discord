@@ -25,6 +25,7 @@ import {
   removeBlocks,
   reportHistory,
   saveSettings,
+  setInviteUrl,
   setStaffChannel,
 } from './db/store.js';
 import {
@@ -43,6 +44,7 @@ import { describeOpened, openPods, shareHellos } from './pods.js';
 import { MAX_PROMPT_LENGTH, PROMPTS_GROUP, handlePromptList, promptsForm } from './promptList.js';
 import { latestVoiceNoteBy, sendDuePrompts } from './prompts.js';
 import { buildExport } from './export.js';
+import { inviteLink, isInviteLink } from './departures.js';
 import { resetPilot } from './reset.js';
 import { describeRestart, planRestart, restartPilot } from './restart.js';
 import { prepareServer } from './setup.js';
@@ -168,6 +170,12 @@ export const pilotCommand = (() => {
             option.setName('example').setDescription('A new example answer; leave empty to keep the one it has').setMaxLength(MAX_EXAMPLE_LENGTH),
           ),
       ),
+  );
+  command.addSubcommand((sub) =>
+    sub
+      .setName('invite')
+      .setDescription('Show or set the invite link sent to people who leave, so they can come back')
+      .addStringOption((option) => option.setName('link').setDescription('An invite link to this server, such as https://discord.gg/abc123')),
   );
   command.addSubcommand((sub) =>
     sub
@@ -489,6 +497,26 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
       await interaction.editReply(`Saved.\n${describeSettings({ ...settings, ...changes })}`);
       // A lower launch number or pod size can mean pods are due to open now.
       await settlePods(guild, db);
+      return;
+    }
+
+    case 'invite': {
+      const link = interaction.options.getString('link')?.trim();
+      if (link) {
+        if (!isInviteLink(link)) {
+          await interaction.editReply('That is not an invite link. It should start with https://discord.gg/ or https://discord.com/invite/. Nothing was changed.');
+          return;
+        }
+        await setInviteUrl(db, guild.id, link);
+        await interaction.editReply(`Saved. People who leave are sent ${link} to come back.`);
+        return;
+      }
+      const current = await inviteLink(guild, db);
+      await interaction.editReply(
+        current
+          ? `People who leave are sent ${current} to come back. To use a different link, give it as \`link\`.`
+          : 'There is no invite link to send, and the bot is not allowed to make one. Give one as `link`, or give the bot the Create Invite permission.',
+      );
       return;
     }
 

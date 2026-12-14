@@ -70,7 +70,7 @@ test('after three days without a voice note they are removed from the server, an
   assert.deepEqual(server.kicked, ['c']);
   assert.deepEqual([room.deleted, desk.deleted], [true, true]);
   const told = server.dms.find((dm) => dm.userId === 'c')?.content ?? '';
-  assert.match(told, /^You have been removed from \*\*Test server\*\* after 3 days without a voice note in your pod.*welcome back/s);
+  assert.match(told, /^You have been removed from \*\*Test server\*\* after 3 days without a voice note in your pod.*we would like to know why.*reply to this message/s);
 
   // Her pod is told she has gone, and the person who was waiting has her seat.
   const mate = await podRoomOf(stage, 'a');

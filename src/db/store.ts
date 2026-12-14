@@ -109,6 +109,8 @@ export interface GuildSettings {
   hostUserId: string | null;
   /** The three days someone has to sign up are never counted from before this moment. */
   signUpClockFrom: Date | null;
+  /** The invite link sent to people who leave, so they can come back. */
+  inviteUrl: string | null;
   settings: Settings;
   lastDigestOn: string | null;
 }
@@ -122,6 +124,7 @@ export async function getGuildSettings(db: Db, guildId: string): Promise<GuildSe
     inactive_role_id: string | null;
     host_user_id: string | null;
     sign_up_clock_from: Date | string | null;
+    invite_url: string | null;
     overrides: unknown;
     last_digest_on: string | null;
   }>('select * from guild_settings where guild_id = $1', [guildId]);
@@ -133,6 +136,7 @@ export async function getGuildSettings(db: Db, guildId: string): Promise<GuildSe
     inactiveRoleId: row?.inactive_role_id ?? null,
     hostUserId: row?.host_user_id ?? null,
     signUpClockFrom: row?.sign_up_clock_from ? new Date(row.sign_up_clock_from) : null,
+    inviteUrl: row?.invite_url ?? null,
     settings: mergeSettings(row?.overrides),
     lastDigestOn: row?.last_digest_on ?? null,
   };
@@ -1890,6 +1894,57 @@ export async function recordSignUpNudge(db: Db, guildId: string, userId: string,
      on conflict (guild_id, user_id) do nothing`,
     [guildId, userId, now, reached],
   );
+}
+
+// ---- People who leave ----
+
+export type DepartureHow = 'left' | 'quiet' | 'never signed up';
+
+/** Put on record that someone left or was removed, and whether the bot could reach them to ask why. */
+export async function recordDeparture(db: Db, guildId: string, userId: string, how: DepartureHow, reached: boolean, now: Date): Promise<void> {
+  await db.query('insert into departures (guild_id, user_id, left_at, how, reached) values ($1, $2, $3, $4, $5)', [
+    guildId,
+    userId,
+    now,
+    how,
+    reached,
+  ]);
+}
+
+export async function setInviteUrl(db: Db, guildId: string, url: string | null): Promise<void> {
+  await db.query(
+    `insert into guild_settings (guild_id, invite_url) values ($1, $2)
+     on conflict (guild_id) do update set invite_url = excluded.invite_url`,
+    [guildId, url],
+  );
+}
+
+/**
+ * Which server a direct message to the bot is about: the one where this person most recently
+ * left, was reminded to sign up, or started signing up. With it, who they were there.
+ */
+export async function directMessageContext(
+  db: Db,
+  userId: string,
+): Promise<{ guildId: string; nickname: string | null; leftAt: Date | null } | undefined> {
+  const [row] = await db.query<{ guild_id: string; at: Date | string }>(
+    `select guild_id, at from (
+       select guild_id, left_at as at from departures where user_id = $1
+       union all select guild_id, nudged_at from intake_nudges where user_id = $1
+       union all select guild_id, created_at from members where user_id = $1
+     ) seen order by at desc limit 1`,
+    [userId],
+  );
+  if (!row) return undefined;
+  const [member] = await db.query<{ nickname: string | null }>('select nickname from members where guild_id = $1 and user_id = $2', [
+    row.guild_id,
+    userId,
+  ]);
+  const [left] = await db.query<{ left_at: Date | string }>(
+    'select left_at from departures where guild_id = $1 and user_id = $2 order by left_at desc limit 1',
+    [row.guild_id, userId],
+  );
+  return { guildId: row.guild_id, nickname: member?.nickname ?? null, leftAt: left ? new Date(left.left_at) : null };
 }
 
 // ---- Transcripts and recaps ----

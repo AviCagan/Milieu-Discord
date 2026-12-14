@@ -24,6 +24,7 @@ import {
   signedUpMembers,
   type Member,
 } from './db/store.js';
+import { markRemovedByBot, noticeLeaving, wasRemovedByBot, whereTheyWere } from './departures.js';
 import { deskMenu } from './desk.js';
 import { loadNote } from './history.js';
 import { stopHosting, syncHost } from './host.js';
@@ -101,7 +102,7 @@ export async function syncRooms(guild: Guild, db: Db): Promise<number> {
   for (const member of await signedUpMembers(db, guild.id)) {
     // Missing from the list and confirmed one by one, since a wrong answer here deletes rooms.
     if (present && !present.has(member.userId) && (await hasLeft(guild, member.userId))) {
-      await handleLeave(guild, member.userId, db);
+      await handleLeave(guild, member.userId, db, { offline: true });
       continue;
     }
     if (await ensureRooms(guild, db, member)) restored += 1;
@@ -168,10 +169,30 @@ export async function resetPodRoom(guild: Guild, db: Db, memberId: number, note:
   await refreshWaitingRooms(guild, db);
 }
 
-/** Someone left the server: free their seat, remove their rooms and update their pod's cards. */
-export async function handleLeave(guild: Guild, userId: string, db: Db): Promise<void> {
+/** What Discord says about someone who has left, when it says anything. */
+export interface Leaver {
+  /** Their Discord username. */
+  username?: string | null;
+  bot?: boolean;
+  /** Set when they left while the bot was offline, and it is only finding out now. */
+  offline?: boolean;
+}
+
+/**
+ * Someone left the server: free their seat, remove their rooms and update their pod's cards.
+ * If they left of their own accord, staff are told who they were and where, and they are asked
+ * by direct message why they left, with a link back. If the bot removed them, whatever removed
+ * them has told staff already, so nothing more is said.
+ */
+export async function handleLeave(guild: Guild, userId: string, db: Db, leaver: Leaver = {}): Promise<void> {
   const member = await memberByUser(db, guild.id, userId);
-  if (!member) return;
+  const removedByUs = wasRemovedByBot(guild.id, userId);
+  if (!member) {
+    if (!removedByUs && !leaver.bot) {
+      await noticeLeaving(guild, db, userId, undefined, await whereTheyWere(db, undefined), leaver.username ?? null, leaver);
+    }
+    return;
+  }
   if (member.host) {
     // The host has no seat or rooms of a member's kind. They go from every pod at once.
     const stopped = await oneAtATime(guild.id, () => stopHosting(guild, db));
@@ -179,6 +200,8 @@ export async function handleLeave(guild: Guild, userId: string, db: Db): Promise
     if (stopped) await notifyStaff(guild, db, `The host, **${stopped.nickname}**, left the server, so they are out of ${stopped.pods} pod(s). There is no host now.`);
     return;
   }
+  // Where they were is read before their seat is freed.
+  const where = await whereTheyWere(db, member);
   const podId = await endSeat(db, member.id, 'left the server');
   await markLeft(db, member.id);
   for (const channelId of [member.roomChannelId, member.deskChannelId]) {
@@ -190,6 +213,7 @@ export async function handleLeave(guild: Guild, userId: string, db: Db): Promise
     const { settings } = await getGuildSettings(db, guild.id);
     await refreshPodCards(guild, db, podId, settings.noteCapSeconds);
   }
+  if (!removedByUs && !leaver.bot) await noticeLeaving(guild, db, userId, member, where, leaver.username ?? null, leaver);
   // Their seat is offered to the waiting room, and every count changes.
   await settlePods(guild, db);
 }
@@ -212,6 +236,8 @@ export async function kickFromServer(guild: Guild, userId: string): Promise<stri
   if (!target) return null;
   if (!target.kickable) return CANNOT_KICK;
   try {
+    // Discord then reports that they left. That report is not news: whatever removed them tells staff.
+    markRemovedByBot(guild.id, userId);
     await target.kick('Removed from the pilot by staff');
     return null;
   } catch (error) {

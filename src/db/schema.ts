@@ -411,6 +411,25 @@ const MIGRATIONS: { name: string; statements: string[] }[] = [
       `alter table recap_waiting enable row level security`,
     ],
   },
+  {
+    name: '021_departures',
+    statements: [
+      // Everyone who has left the server or been removed from it, and whether the bot could
+      // reach them afterwards to ask why. A reply they send the bot is passed to staff.
+      `create table departures (
+        id integer generated always as identity primary key,
+        guild_id text not null,
+        user_id text not null,
+        left_at timestamptz not null,
+        how text not null check (how in ('left', 'quiet', 'never signed up')),
+        reached boolean not null
+      )`,
+      `create index departures_user on departures (user_id, left_at desc)`,
+      `alter table departures enable row level security`,
+      // An invite link staff have chosen, or one the bot made, for asking people back.
+      `alter table guild_settings add column invite_url text`,
+    ],
+  },
 ];
 
 export async function migrate(db: Db): Promise<string[]> {
