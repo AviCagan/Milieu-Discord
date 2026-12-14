@@ -86,6 +86,9 @@ test('nothing is given out without the token, and the token has to be a long one
 });
 
 test('people are told that voice notes are transcribed, for as long as they are', async () => {
+  // They are told where it is done and that an AI writes the recaps.
+  assert.match(TRANSCRIPT_NOTICE, /transcribed automatically on the organisers’ own computer/);
+  assert.match(TRANSCRIPT_NOTICE, /written by an AI, Anthropic’s Claude/);
   assert.ok(intakeMessage().content?.includes(TRANSCRIPT_NOTICE));
   assert.ok(podCard(await podRoomOf(stage, 'a'))?.content.includes(TRANSCRIPT_NOTICE));
   setTranscripts(false);

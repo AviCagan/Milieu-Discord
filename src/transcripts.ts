@@ -23,7 +23,8 @@ export function setTranscripts(enabled: boolean): void {
 
 /** Said in the sign-up message and on the pod card while transcribing is on, so nobody is transcribed unawares. */
 export const TRANSCRIPT_NOTICE =
-  'Voice notes are transcribed and kept, so that someone who joins a pod later can read a short recap of what it has been talking about.';
+  'Voice notes are transcribed automatically on the organisers’ own computer and kept, so that someone who joins a pod later can read a short recap of what it has been talking about. ' +
+  'The recaps are written by an AI, Anthropic’s Claude.';
 
 /** A recap is written afresh once this many more notes have been transcribed, so one is usually ready. */
 export const RECAP_EVERY = 10;
