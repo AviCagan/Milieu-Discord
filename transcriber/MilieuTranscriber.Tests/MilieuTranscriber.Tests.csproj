@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The tests, as a console program so that nothing needs restoring. The README says how to run them. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- A NuGet vulnerability check that cannot reach nuget.org stays a warning, so an offline build still works. -->
+    <WarningsNotAsErrors>NU1900</WarningsNotAsErrors>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MilieuTranscriber\MilieuTranscriber.csproj" />
+  </ItemGroup>
+
+</Project>

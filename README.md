@@ -115,11 +115,7 @@ Every push to `main` deploys the new version. The token and the database address
 
 Transcripts and recaps are written by a separate program, the transcriber, which staff run themselves. The bot does no speech-to-text and calls no outside service. The transcriber cannot be reached from outside, so it calls the bot, over HTTPS, with a secret token.
 
-To turn it on:
-
-1. Make a long random secret, at least 32 characters. Add it to the bot's variables as `TRANSCRIPT_API_TOKEN`. Give the same value to the transcriber, directly; it is never written in chat, in the repository or in a log.
-2. Give the bot a public address. On Railway: add a variable `PORT` set to `8080`, then in the service's **Settings → Networking** generate a domain for port 8080.
-3. Give the transcriber that address.
+This repository has one, in `transcriber/`. To turn it on, follow [Run the transcriber](#run-the-transcriber).
 
 Every request but the health check must carry `Authorization: Bearer <token>`. Bodies and answers are JSON. An error comes back as `{ "error": "…" }` with a 400, 401 or 404.
 
@@ -133,6 +129,75 @@ Every request but the health check must carry `Authorization: Bearer <token>`. B
 | `POST /v1/pods/{pod}/recap` | Body `{ "text": "two to four sentences", "upto": 123 }`, where `upto` is the number that came with the request. The bot keeps it and shows it to whoever was waiting for it. Answers `{ "ok": true, "shownTo": 1 }` |
 
 A transcriber's loop, every minute or so: ask for pending notes; for each, fetch the audio, write it out and post the words; then ask for pending recaps and post one for each.
+
+## Run the transcriber
+
+The transcriber in `transcriber/` runs on the organisers' own Windows PC and costs nothing to run. It writes out each voice note on that PC with [whisper.cpp](https://github.com/ggml-org/whisper.cpp), in whatever language it was said in. It writes each pod's recap with Claude Haiku, through Claude Code signed in to the organiser's own Claude subscription, so the transcripts a recap is written from go to Anthropic. Once a minute it asks the bot for waiting notes and, one at a time, fetches the audio, turns it into a WAV with ffmpeg, writes it out with Whisper and sends back the words. Then it writes and sends the recaps that are wanted.
+
+The transcripts are strangers' words, so Claude Code is started for each recap with no tools, no MCP servers and none of the PC's own Claude Code settings or hooks, from an empty folder of its own. Whatever a voice note says, the most it can change is the words of the recap. The flags are in one place, `ClaudeFlags` in `transcriber/MilieuTranscriber/Tools.cs`, and the transcriber checks at start-up that Claude Code accepts them.
+
+### In Railway, for the bot
+
+1. Make a secret of at least 32 random characters yourself, for example with a password manager's generator. You type it on the PC as well, and nowhere else: it is never written in chat, in the repository or in a log.
+2. Open the bot's service, go to **Variables**, and add:
+
+   | Variable | Value |
+   | --- | --- |
+   | `TRANSCRIPT_API_TOKEN` | The secret |
+   | `PORT` | `8080` |
+
+3. In the service's **Settings → Networking**, press **Generate Domain** and give it port 8080. The PC is outside Railway, so it reaches the bot at this address, over HTTPS only.
+4. Press **Deploy**. The logs show `The transcriber's API is listening on port 8080.`, and the domain's `/health` answers `{"ok":true}`.
+
+### On the PC
+
+The PC needs Claude Code installed and signed in (run `claude` once and sign in). It needs no administrator rights and nothing else installed.
+
+1. Download `MilieuTranscriber-win-x64.zip`, unzip it, and in that folder run:
+
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\install-brain.ps1
+   ```
+
+   It puts everything in `%USERPROFILE%\MilieuTranscriber`. It downloads whisper.cpp, the multilingual `base` Whisper model and a static ffmpeg, each pinned to one version and checked against a hash written in the script, and stops if one does not match. It writes the config, asks for the secret, checks that everything works, and registers a scheduled task that starts the transcriber when you sign in, at below-normal priority, and starts it again if it stops. Running it again updates the program and keeps the config, the secret and the logs. `-Model base-q5_1` picks a smaller model, and `-Uninstall` removes it all.
+2. When it asks for the secret, paste the `TRANSCRIPT_API_TOKEN` from Railway. Nothing shows as you type. It is kept encrypted for your Windows user, with Windows' DPAPI, in `data\bot-secret.dpapi`, and never in the config. To change it later:
+
+   ```powershell
+   & "$env:USERPROFILE\MilieuTranscriber\MilieuTranscriber.cmd" --set-secret
+   ```
+
+3. The config is `%USERPROFILE%\MilieuTranscriber\app\transcriber.json`. The installer fills it in; `transcriber/transcriber.example.json` shows it. After changing it, run `Stop-ScheduledTask -TaskName 'Milieu Transcriber'` and then `Start-ScheduledTask -TaskName 'Milieu Transcriber'`.
+
+   | Setting | What it is |
+   | --- | --- |
+   | `BOT_API_URL` | The bot's address, which must start with `https://` |
+   | `FFMPEG_PATH`, `WHISPER_CLI_PATH`, `WHISPER_MODEL_PATH`, `CLAUDE_PATH` | Where ffmpeg, whisper-cli, the Whisper model and Claude Code are |
+   | `CLAUDE_MODEL` | The model recaps are written with: `haiku` unless changed |
+   | `POLL_SECONDS` | Seconds between cycles: 60 unless changed |
+   | `WHISPER_THREADS` | How many CPU threads Whisper uses |
+   | `NOTE_TIMEOUT_SECONDS`, `RECAP_TIMEOUT_SECONDS` | How long one note or one recap may take before it is stopped: 600 and 180 unless changed |
+   | `DATA_DIR`, `LOG_DIR` | Where the secret, the temporary audio and the logs go |
+
+4. `MilieuTranscriber.cmd --check` checks the tools, Claude Code and the bot, and `--once` runs a single cycle. The logs, one file a day kept for two weeks, are in `%USERPROFILE%\MilieuTranscriber\logs`. They hold counts, note and pod numbers and status, never what anyone said.
+
+What it does when something goes wrong:
+
+- A note's audio and WAV are deleted as soon as it has been written out, or has failed.
+- A note that Whisper fails on three times in a row is sent an empty transcript, so it is not offered forever. Before counting a failure, the transcriber tries ffmpeg and Whisper on a second of silence: if that fails too, the tools are broken, not the note, so nothing is counted and it waits.
+- A recap that Claude fails on three times in a row is sent as a plain line telling the newcomer to listen in their pod room. If Claude Code does not answer a test question either, recaps wait and nothing is counted.
+- A 429, a 5xx or no answer from the bot ends the cycle, and each next one waits longer, up to 15 minutes. A 401 means the secret on the PC is not the bot's; the log says to run `--set-secret`.
+
+To work on it, you need the .NET 10 SDK:
+
+```bash
+cd transcriber && dotnet run --project MilieuTranscriber.Tests
+```
+
+```bash
+cd transcriber && dotnet publish MilieuTranscriber -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -o publish
+```
+
+The second makes `MilieuTranscriber.exe`, one file that needs no .NET installed. Zip it with `install-brain.ps1` to make the download. The installer also takes a build that is `MilieuTranscriber.dll` (from `dotnet publish MilieuTranscriber -c Release -p:UseAppHost=false`); it then downloads .NET 10 for your user alone, into `%USERPROFILE%\MilieuTranscriber\dotnet`.
 
 ## Staff commands
 
@@ -216,6 +281,7 @@ The tests use an in-process Postgres, so nothing needs installing. To run them a
 | `src/reset.ts` | Starting the pilot again |
 | `src/transcripts.ts` | Showing a newcomer their pod's recap, and asking for a new one when it is out of date |
 | `src/api.ts` | The transcriber's API: handing out voice notes, and taking back transcripts and recaps |
+| `transcriber/` | The transcriber, a separate Windows program with its own build and tests. See [Run the transcriber](#run-the-transcriber) |
 | `src/restart.ts` | A fresh start that keeps the pods staff name and has everyone else sign up again |
 | `src/realName.ts` | Asking members with a made-up name for the first name they go by |
 | `src/members.ts` | A member's two rooms, and tidying up when they leave, are removed or are erased |

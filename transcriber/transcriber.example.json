@@ -1,0 +1,14 @@
+{
+  "BOT_API_URL": "https://milieu-discord-production.up.railway.app",
+  "FFMPEG_PATH": "%USERPROFILE%\\MilieuTranscriber\\ffmpeg\\bin\\ffmpeg.exe",
+  "WHISPER_CLI_PATH": "%USERPROFILE%\\MilieuTranscriber\\whisper\\Release\\whisper-cli.exe",
+  "WHISPER_MODEL_PATH": "%USERPROFILE%\\MilieuTranscriber\\models\\ggml-base.bin",
+  "CLAUDE_PATH": "%USERPROFILE%\\.local\\bin\\claude.exe",
+  "CLAUDE_MODEL": "haiku",
+  "POLL_SECONDS": 60,
+  "WHISPER_THREADS": 2,
+  "NOTE_TIMEOUT_SECONDS": 600,
+  "RECAP_TIMEOUT_SECONDS": 180,
+  "DATA_DIR": "%USERPROFILE%\\MilieuTranscriber\\data",
+  "LOG_DIR": "%USERPROFILE%\\MilieuTranscriber\\logs"
+}
