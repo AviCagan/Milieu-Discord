@@ -1844,9 +1844,19 @@ export async function eraseMember(db: Db, memberId: number): Promise<void> {
 export async function signUpProgress(
   db: Db,
   guildId: string,
-): Promise<Map<string, { signedUp: boolean; removed: boolean; answeredForm: boolean; again: boolean; restartedAt: Date | null }>> {
-  const rows = await db.query<{ user_id: string; signed_up: boolean; removed: boolean; answered: boolean; restarted_at: Date | string | null }>(
-    `select user_id, signed_up_at is not null as signed_up, removed_at is not null as removed, gender is not null as answered, restarted_at
+): Promise<
+  Map<string, { signedUp: boolean; removed: boolean; answeredForm: boolean; again: boolean; restartedAt: Date | null; roomId: string | null }>
+> {
+  const rows = await db.query<{
+    user_id: string;
+    signed_up: boolean;
+    removed: boolean;
+    answered: boolean;
+    restarted_at: Date | string | null;
+    room_channel_id: string | null;
+  }>(
+    `select user_id, signed_up_at is not null as signed_up, removed_at is not null as removed, gender is not null as answered, restarted_at,
+       room_channel_id
      from members where guild_id = $1`,
     [guildId],
   );
@@ -1859,39 +1869,69 @@ export async function signUpProgress(
         answeredForm: row.answered,
         again: row.restarted_at !== null,
         restartedAt: row.restarted_at === null ? null : new Date(row.restarted_at),
+        // Someone with a room who has not signed up has only their hello left to record.
+        roomId: row.signed_up ? null : row.room_channel_id,
       },
     ]),
   );
 }
 
-/** For each person who has been sent a reminder to sign up: when the last one before removal went out, if it has. */
-export async function signUpReminders(db: Db, guildId: string): Promise<Map<string, { lastCallAt: Date | null }>> {
-  const rows = await db.query<{ user_id: string; last_call_at: Date | string | null }>(
-    'select user_id, last_call_at from intake_nudges where guild_id = $1',
-    [guildId],
+/** The reminders to sign up, in the order they go out. The last one, before removal, is kept apart. */
+export type SignUpReminder = 'welcome' | 'hour' | 'six';
+
+/** When each reminder went to someone, and whether the latest got through. */
+export interface RemindersSent {
+  welcomeAt: Date | null;
+  hourAt: Date | null;
+  sixAt: Date | null;
+  lastCallAt: Date | null;
+  /** False once a message could not reach them, because their direct messages are closed. */
+  reached: boolean;
+}
+
+/** For each person who has been sent any reminder to sign up: which, and when. */
+export async function signUpReminders(db: Db, guildId: string): Promise<Map<string, RemindersSent>> {
+  const rows = await db.query<{
+    user_id: string;
+    welcome_at: Date | string | null;
+    hour_at: Date | string | null;
+    nudged_at: Date | string | null;
+    last_call_at: Date | string | null;
+    reached: boolean;
+  }>('select user_id, welcome_at, hour_at, nudged_at, last_call_at, reached from intake_nudges where guild_id = $1', [guildId]);
+  const date = (value: Date | string | null) => (value === null ? null : new Date(value));
+  return new Map(
+    rows.map((row) => [
+      row.user_id,
+      { welcomeAt: date(row.welcome_at), hourAt: date(row.hour_at), sixAt: date(row.nudged_at), lastCallAt: date(row.last_call_at), reached: row.reached },
+    ]),
   );
-  return new Map(rows.map((row) => [row.user_id, { lastCallAt: row.last_call_at === null ? null : new Date(row.last_call_at) }]));
+}
+
+const REMINDER_COLUMN: Record<SignUpReminder, string> = { welcome: 'welcome_at', hour: 'hour_at', six: 'nudged_at' };
+
+/** Put on record that someone was sent, or could not be sent, one of the reminders to sign up. */
+export async function recordReminder(
+  db: Db,
+  guildId: string,
+  userId: string,
+  reminder: SignUpReminder,
+  now: Date,
+  reached: boolean,
+): Promise<void> {
+  const column = REMINDER_COLUMN[reminder];
+  await db.query(
+    `insert into intake_nudges (guild_id, user_id, ${column}, reached) values ($1, $2, $3, $4)
+     on conflict (guild_id, user_id) do update set ${column} = excluded.${column}, reached = excluded.reached`,
+    [guildId, userId, now, reached],
+  );
 }
 
 /** Put on record that someone was sent, or could not be sent, the last reminder before removal. */
 export async function recordLastCall(db: Db, guildId: string, userId: string, now: Date, reached: boolean): Promise<void> {
   await db.query(
-    `insert into intake_nudges (guild_id, user_id, nudged_at, reached, last_call_at) values ($1, $2, $3, $4, $3)
+    `insert into intake_nudges (guild_id, user_id, reached, last_call_at) values ($1, $2, $4, $3)
      on conflict (guild_id, user_id) do update set last_call_at = excluded.last_call_at`,
-    [guildId, userId, now, reached],
-  );
-}
-
-/** Everyone in this server who has already been sent the reminder, whether or not it reached them. */
-export async function nudgedToSignUp(db: Db, guildId: string): Promise<Set<string>> {
-  const rows = await db.query<{ user_id: string }>('select user_id from intake_nudges where guild_id = $1', [guildId]);
-  return new Set(rows.map((row) => row.user_id));
-}
-
-export async function recordSignUpNudge(db: Db, guildId: string, userId: string, now: Date, reached: boolean): Promise<void> {
-  await db.query(
-    `insert into intake_nudges (guild_id, user_id, nudged_at, reached) values ($1, $2, $3, $4)
-     on conflict (guild_id, user_id) do nothing`,
     [guildId, userId, now, reached],
   );
 }
@@ -1930,7 +1970,7 @@ export async function directMessageContext(
   const [row] = await db.query<{ guild_id: string; at: Date | string }>(
     `select guild_id, at from (
        select guild_id, left_at as at from departures where user_id = $1
-       union all select guild_id, nudged_at from intake_nudges where user_id = $1
+       union all select guild_id, greatest(welcome_at, hour_at, nudged_at, last_call_at) from intake_nudges where user_id = $1
        union all select guild_id, created_at from members where user_id = $1
      ) seen order by at desc limit 1`,
     [userId],

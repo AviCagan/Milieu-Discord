@@ -155,8 +155,9 @@ test('the members of the kept pod are asked for the first name they go by, and c
 });
 
 test('the people asked to sign up again get one direct message saying sign-up has changed', async () => {
-  const tally = await nudgeUnfinishedSignUps(guild, db, new Date());
-  assert.equal(tally.sent, 4);
+  // Ten minutes after their sign-up was taken back.
+  const tally = await nudgeUnfinishedSignUps(guild, db, new Date(Date.now() + 11 * 60_000));
+  assert.equal(tally.welcomes, 4);
   for (const userId of ['d', 'e', 'f', 'g']) {
     const dm = server.dms.find((sent) => sent.userId === userId);
     assert.match(dm?.content ?? '', /has a new, shorter way to sign up, and everyone is signing up again with it\..*record a short voice note to say hello/s, userId);

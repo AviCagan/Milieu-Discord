@@ -160,6 +160,7 @@ const TICK_MS = 60 * 1000;
 // The habit sweep and the digest check run on every tenth and fifth tick.
 const SWEEP_EVERY_TICKS = 10;
 const DIGEST_EVERY_TICKS = 5;
+const NUDGE_EVERY_TICKS = 2;
 let ticks = 0;
 
 /** The once-a-minute heartbeat: send due prompts, one-off and daily, and at longer intervals check on quiet members and the digest. */
@@ -174,6 +175,9 @@ async function tick(): Promise<void> {
     if (ticks % SWEEP_EVERY_TICKS === 0) {
       guarded(`check quiet members in ${guild.name}`, () => runHabitSweep(guild, db, now));
       guarded(`catch up on rooms in ${guild.name}`, () => catchUpRooms(guild, db, now));
+    }
+    // Every other minute, so the first reminder lands close to ten minutes after someone joins.
+    if (ticks % NUDGE_EVERY_TICKS === 0) {
       guarded(`remind people in ${guild.name} to finish signing up`, async () => void (await nudgeUnfinishedSignUps(guild, db, now)));
     }
   }

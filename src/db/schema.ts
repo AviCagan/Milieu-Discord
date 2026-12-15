@@ -430,6 +430,16 @@ const MIGRATIONS: { name: string; statements: string[] }[] = [
       `alter table guild_settings add column invite_url text`,
     ],
   },
+  {
+    name: '022_earlier_sign_up_reminders',
+    statements: [
+      // Two reminders now come before the six-hour one: ten minutes and an hour after joining.
+      // A row can begin with either of them, so the six-hour reminder's time may be empty.
+      `alter table intake_nudges alter column nudged_at drop not null`,
+      `alter table intake_nudges add column welcome_at timestamptz`,
+      `alter table intake_nudges add column hour_at timestamptz`,
+    ],
+  },
 ];
 
 export async function migrate(db: Db): Promise<string[]> {
