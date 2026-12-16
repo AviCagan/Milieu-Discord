@@ -45,6 +45,7 @@ import { MAX_PROMPT_LENGTH, PROMPTS_GROUP, handlePromptList, promptsForm } from 
 import { latestVoiceNoteBy, sendDuePrompts } from './prompts.js';
 import { buildExport } from './export.js';
 import { inviteLink, isInviteLink } from './departures.js';
+import { refreshWaitingRooms } from './waiting.js';
 import { resetPilot } from './reset.js';
 import { describeRestart, planRestart, restartPilot } from './restart.js';
 import { prepareServer } from './setup.js';
@@ -180,7 +181,7 @@ export const pilotCommand = (() => {
   command.addSubcommand((sub) =>
     sub
       .setName('hello')
-      .setDescription('Change what people are asked to say in the voice note that completes their sign-up')
+      .setDescription('Change the optional hello offered to people waiting for a pod, which their pod hears when they join')
       .addStringOption((option) => option.setName('text').setDescription('What to say, such as: your name and a food you love').setMaxLength(MAX_TEXT_SETTING))
       .addStringOption((option) => option.setName('example').setDescription('An example answer, shown with it').setMaxLength(MAX_TEXT_SETTING)),
   );
@@ -307,7 +308,7 @@ function describeSettings(settings: Settings): string {
       : 'Voice notes in a row: no limit',
     `Daily prompt: ${settings.promptHourUtc}:00 UTC`,
     `Daily digest: ${settings.digestHourUtc}:00 UTC`,
-    `Hello at sign-up: ${settings.helloPrompt} For example: “${settings.helloExample}”`,
+    `Optional hello, offered in the waiting room: ${settings.helloPrompt} For example: “${settings.helloExample}”`,
     `Interests: ${settings.interests.join(', ')}`,
   ].join('\n');
 }
@@ -524,13 +525,14 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
       const text = interaction.options.getString('text')?.trim();
       const example = interaction.options.getString('example')?.trim();
       if (!text && !example) {
-        await interaction.editReply(`People are asked: ${settings.helloPrompt}\nFor example: “${settings.helloExample}”\nGive \`text\`, \`example\` or both to change it.`);
+        await interaction.editReply(`People waiting for a pod are offered: ${settings.helloPrompt}\nFor example: “${settings.helloExample}”\nGive \`text\`, \`example\` or both to change it.`);
         return;
       }
       const changes = { ...(text ? { helloPrompt: text } : {}), ...(example ? { helloExample: example } : {}) };
       await saveSettings(db, guild.id, changes);
       const now = { ...settings, ...changes };
-      await interaction.editReply(`Saved. People signing up from now on are asked: ${now.helloPrompt}\nFor example: “${now.helloExample}”`);
+      await interaction.editReply(`Saved. People waiting for a pod are now offered: ${now.helloPrompt}\nFor example: “${now.helloExample}”`);
+      await refreshWaitingRooms(guild, db);
       return;
     }
 

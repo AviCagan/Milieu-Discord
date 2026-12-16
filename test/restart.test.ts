@@ -160,7 +160,7 @@ test('the people asked to sign up again get one direct message saying sign-up ha
   assert.equal(tally.welcomes, 4);
   for (const userId of ['d', 'e', 'f', 'g']) {
     const dm = server.dms.find((sent) => sent.userId === userId);
-    assert.match(dm?.content ?? '', /has a new, shorter way to sign up, and everyone is signing up again with it\..*record a short voice note to say hello/s, userId);
+    assert.match(dm?.content ?? '', /has a new, shorter way to sign up, and everyone is signing up again with it\..*pick a picture/s, userId);
   }
   assert.ok(!server.dms.some((sent) => ['a', 'b', 'c', 'h'].includes(sent.userId)));
 });

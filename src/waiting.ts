@@ -1,20 +1,19 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, type Guild } from 'discord.js';
 import type { Db } from './db/client.js';
-import { hasLaunched, podlessMembers, setWaitingMessage, type Member } from './db/store.js';
+import { getGuildSettings, hasLaunched, podlessMembers, setWaitingMessage, type Member } from './db/store.js';
+import type { Settings } from './settings.js';
 import { fetchRoom } from './rooms.js';
 
 export const BACK_BUTTON = 'waiting:back';
 
 /** Days without a voice note before a member is moved to the waiting room. */
-export const INACTIVE_AFTER_DAYS = 3;
-/** Days someone has to sign up after joining the server, before they are removed from it. */
-export const SIGN_UP_WITHIN_DAYS = 3;
+export const INACTIVE_AFTER_DAYS = 5;
 
 /**
  * What a waiting room shows. It gives no numbers: members are not told how many people have
  * signed up or how many are needed. `launched` says whether the first pods have opened.
  */
-export function renderWaiting(member: Member, launched: boolean): string {
+export function renderWaiting(member: Member, launched: boolean, settings?: Pick<Settings, 'helloPrompt' | 'helloExample'>): string {
   if (member.inactive) {
     return [
       `**Waiting room.** You were moved here after ${INACTIVE_AFTER_DAYS} days without a voice note.`,
@@ -26,11 +25,22 @@ export function renderWaiting(member: Member, launched: boolean): string {
     launched
       ? 'You will be placed in a pod soon, as a seat opens up or once enough people are waiting for a new one.'
       : 'Pods will start soon, once we have enough people.',
-    'This room becomes your pod. Until then it stays quiet.',
+    'This room becomes your pod.',
+    // A hello is not needed to join. Someone who records one is heard by their pod the moment they join it.
+    ...(settings
+      ? [
+          '',
+          member.hello
+            ? 'Your pod will hear your hello when you join. Record another voice note here to replace it.'
+            : `**Optional:** say hello while you wait. ${settings.helloPrompt}\nFor example: “${settings.helloExample}”\n` +
+              'Record a short voice note here, on your phone, and your pod hears it when you join.',
+        ]
+      : []),
   ].join('\n');
 }
 
-function backButton() {
+/** The "I'm back" button. It is in the waiting room, and at the front desk with the message that they were moved. */
+export function backButton() {
   return new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder().setCustomId(BACK_BUTTON).setLabel('I’m back').setStyle(ButtonStyle.Primary),
   );
@@ -42,13 +52,14 @@ function backButton() {
  */
 export async function refreshWaitingRooms(guild: Guild, db: Db): Promise<void> {
   const launched = await hasLaunched(db, guild.id);
+  const { settings } = await getGuildSettings(db, guild.id);
   // One room failing must not leave the others showing an old number.
   const outcomes = await Promise.allSettled(
     (await podlessMembers(db, guild.id)).map(async (member) => {
       const room = await fetchRoom(guild, member.roomChannelId);
       if (!room) return;
       const message = {
-        content: renderWaiting(member, launched),
+        content: renderWaiting(member, launched, settings),
         components: member.inactive ? [backButton()] : [],
         allowedMentions: { parse: [] },
       };

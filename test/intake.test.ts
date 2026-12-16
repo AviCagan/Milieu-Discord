@@ -6,6 +6,7 @@ import { counts, memberByUser, openSeat, saveSettings } from '../src/db/store.js
 import {
   INTAKE_COLOUR_PREFIX,
   INTAKE_NAME,
+  finishWaitingSignUps,
   INTAKE_PICTURE_AGAIN,
   INTAKE_PICTURE_PREFIX,
   INTAKE_START,
@@ -17,6 +18,7 @@ import {
   handlePicturePick,
 } from '../src/intake.js';
 import { renameMember } from '../src/members.js';
+import { settlePods } from '../src/placement.js';
 import { avatarOf } from '../src/nicknames.js';
 import { handleRoomMessage } from '../src/relay.js';
 import { testDb } from './helpers/db.js';
@@ -140,31 +142,31 @@ test('if Discord refuses the emoji on the picture buttons, they are shown again 
   assert.deepEqual(sent, [{ emoji: true, labels: 20 }, { emoji: false, labels: 20 }]);
 });
 
-test('the colour makes their two rooms, and the last step is to record a hello in the first', async () => {
+test('the colour completes the sign-up and makes their two rooms, with no voice note needed', async () => {
   const told = await colour('a', 2);
   const member = await memberByUser(db, server.id, 'a');
   assert.equal(member?.avatar, avatarOf(12, 2));
   const room = await podRoomOf(stage, 'a');
-  assert.equal(told.told, `**One last step.** Record a short voice note in <#${room.id}> to say hello, and you are in. It tells you what to say.`);
-  assert.equal(room.name, 'waiting-room');
-  assert.match(allPosts(await deskOf(stage, 'a')), /Front desk/);
+  const desk = await deskOf(stage, 'a');
+  assert.equal(told.told, `You are in as **Margaret**. Your room is <#${room.id}> and your front desk is <#${desk.id}>.`);
+  assert.deepEqual([member?.signedUp, room.name], [true, 'waiting-room']);
+  assert.match(allPosts(desk), /Front desk/);
+  assert.match(lastPost(stage.staff), /Sign-up 1: \*\*Margaret\*\*\./);
+  assert.deepEqual(await counts(db, server.id), { signedUp: 1, waiting: 1, seated: 0, pods: 0 });
+
+  // The waiting room offers a hello, but nothing waits on it.
   assert.equal(
     lastPost(room),
-    '<@a> **One last step: say hello.** Record a short voice note here, and your sign-up is complete.\n\n' +
-      'Tell your pod your name, where you are from, and a food you love.\nFor example: “Hi, I’m Margaret, I’m from Melbourne and I love pizza.”\n\n' +
-      'Hold the microphone button to record, on your phone. Your pod hears it when you join.',
+    '**Waiting room.** You are signed up as **Margaret**.\nPods will start soon, once we have enough people.\nThis room becomes your pod.\n\n' +
+      '**Optional:** say hello while you wait. Tell your pod your name, where you are from, and a food you love.\n' +
+      'For example: “Hi, I’m Margaret, I’m from Melbourne and I love pizza.”\n' +
+      'Record a short voice note here, on your phone, and your pod hears it when you join.',
   );
-
-  // They are not signed up yet, and staff have not been told of a sign-up.
-  assert.equal(member?.signedUp, false);
-  assert.deepEqual(await counts(db, server.id), { signedUp: 0, waiting: 0, seated: 0, pods: 0 });
-  assert.doesNotMatch(allPosts(stage.staff), /Sign-up/);
-  // Coming back to the button points them at the room again, and does not make a second one.
-  assert.match((await pressIntake(stage, 'a', INTAKE_START, handleIntakeStart)).told, new RegExp(`Record a short voice note in <#${room.id}>`));
+  assert.match((await pressIntake(stage, 'a', INTAKE_START, handleIntakeStart)).told, /You are already signed up as \*\*Margaret\*\*/);
   assert.equal(server.named('waiting-room').length, 1);
 });
 
-test('only a voice note within the limit counts as the hello, and it completes the sign-up', async () => {
+test('a voice note recorded while waiting is kept as their hello, if it is within the limit', async () => {
   const room = await podRoomOf(stage, 'a');
   const typed = server.message('a', room);
   await handleRoomMessage(typed, db);
@@ -172,62 +174,55 @@ test('only a voice note within the limit counts as the hello, and it completes t
   await handleRoomMessage(long, db);
   assert.deepEqual([typed.removed, long.removed], [true, true]);
   assert.match(allPosts(room), /That note was 3:20\. Keep your hello under 1:00 and record it again\./);
-  assert.equal((await memberByUser(db, server.id, 'a'))?.signedUp, false);
 
   const hello = server.message('a', room, { voiceSeconds: 7 });
   await handleRoomMessage(hello, db);
-  const member = await memberByUser(db, server.id, 'a');
   assert.equal(hello.removed, false, 'the recording stays in their room');
-  assert.deepEqual([member?.signedUp, member?.nickname, member?.hello?.messageId, member?.hello?.seconds], [true, 'Margaret', hello.id, 7]);
-  assert.match(lastPost(stage.staff), /Sign-up 1: \*\*Margaret\*\*\./);
-  assert.deepEqual(await counts(db, server.id), { signedUp: 1, waiting: 1, seated: 0, pods: 0 });
-  // The invitation to record has become the waiting room's message, so the room holds one and not both.
-  assert.match(allPosts(room), /\*\*Waiting room\.\*\* You are signed up as \*\*Margaret\*\*\./);
-  assert.doesNotMatch(allPosts(room), /One last step/);
+  assert.deepEqual([(await memberByUser(db, server.id, 'a'))?.hello?.messageId, (await memberByUser(db, server.id, 'a'))?.hello?.seconds], [hello.id, 7]);
+  assert.match(allPosts(room), /Thanks\. Your pod hears this when you join\./);
 
-  // Recording again while waiting replaces the hello.
+  // Recording again while waiting replaces it.
   const better = server.message('a', room, { voiceSeconds: 9 });
   await handleRoomMessage(better, db);
   assert.equal((await memberByUser(db, server.id, 'a'))?.hello?.messageId, better.id);
   assert.match(allPosts(room), /Your hello has been replaced with this one/);
 });
 
-test('a pod opens with its members’ hellos, and someone who joins later is heard by the pod at once', async () => {
-  await saveSettings(db, server.id, { podsOpenAt: 2 });
+test('a pod opens with the hellos of those who recorded one, and someone who joins later is heard at once', async () => {
   await picture('b', 0);
   await colour('b', 0);
-  await recordIn(stage, 'b');
+  await saveSettings(db, server.id, { podsOpenAt: 2 });
+  await settlePods(guild, db);
   const pod = (await openSeat(db, (await memberByUser(db, server.id, 'a'))?.id ?? 0))?.podId ?? 0;
-  assert.ok(pod > 0, 'the second hello reaches the launch number, and the pod opens');
+  assert.ok(pod > 0);
 
   const [roomA, roomB] = [await podRoomOf(stage, 'a'), await podRoomOf(stage, 'b')];
-  assert.deepEqual([voices(roomA), voices(roomB)], [['Margaret B'], ['Margaret']], 'each hears the other say hello');
-  assert.match(allPosts(roomA), /<@a> \*\*Your pod is open\.\*\* The voice notes just below are your pod-mates saying hello\. Listen, then reply to someone with a voice note\./);
-  assert.match(podCard(roomA)?.content ?? '', /\*\*Margaret B\*\* · last note/, 'a hello counts as a voice note of theirs in the pod');
-  assert.equal((await db.query('select 1 from notes where pod_id = $1', [pod])).length, 2);
+  assert.deepEqual([voices(roomA), voices(roomB)], [[], ['Margaret']], 'only Margaret recorded a hello');
+  assert.match(allPosts(roomB), /<@b> \*\*Your pod is open\.\*\* The voice notes just below are your pod-mates saying hello\./);
+  assert.match(allPosts(roomA), /<@a> \*\*Your pod is open\.\*\* Say hello with a voice note: who are you/);
+  assert.match(podCard(roomB)?.content ?? '', /\*\*Margaret\*\* · last note/, 'a hello counts as a voice note of theirs in the pod');
 
-  // A third person signs up, all the way through, and takes the free seat.
-  assert.match(await signUp(stage, 'c', woman('Chloe'), { hello: true }), /One last step/);
+  // A third person signs up and records a hello straight away, in the pod they have just joined.
+  assert.match(await signUp(stage, 'c', woman('Chloe')), /^You are in as \*\*Chloe\*\*/);
   const roomC = await podRoomOf(stage, 'c');
-  assert.deepEqual(voices(roomC), ['Margaret', 'Margaret B'], 'they are played what the pod has said, which so far is its hellos');
-  assert.equal(voices(roomA).at(-1), 'Chloe');
-  assert.equal(voices(roomB).at(-1), 'Chloe');
-  assert.equal(
-    lastPost(roomC),
-    '<@c> **Welcome to your pod.** Your pod has just heard your hello. The voice notes above are what it said before you joined. ' +
-      'Listen, then reply to someone with a voice note.',
-  );
+  assert.equal(roomC.name, 'your-pod');
+  assert.deepEqual(voices(roomC), ['Margaret'], 'they are played what the pod has said so far');
+  assert.match(lastPost(roomC), /^<@c> \*\*Welcome to your pod\.\*\* You are joining a pod that is already talking\. The voice notes above .* Say hello with a voice note/);
 });
 
-test('someone who signed up before hellos existed joins as before, and is asked to say hello in the pod', async () => {
-  await saveSettings(db, server.id, { podSize: 4 });
-  // Their sign-up carries no hello, as for everyone who joined before this was added. The pod now has a fourth seat.
-  await db.query('update pods set size = 4, filled_at = null');
-  await signUp(stage, 'd', woman('Dana'));
-  const room = await podRoomOf(stage, 'd');
-  assert.equal(room.name, 'your-pod');
-  assert.equal(voices(await podRoomOf(stage, 'a')).at(-1), 'Chloe', 'the pod is played nothing from them');
-  assert.match(lastPost(room), /^<@d> \*\*Welcome to your pod\.\*\* You are joining a pod that is already talking\. The voice notes above .* Say hello with a voice note/);
+test('someone left part-way when a voice note was needed is signed up at start-up and told', async () => {
+  // As they were before: through the form and the picture, with rooms, but not signed up.
+  await submitForm(stage, 'd', woman('Dana'));
+  const [room, desk] = [server.addRoom(), server.addRoom()];
+  await db.query("update members set room_channel_id = $1, desk_channel_id = $2 where user_id = 'd'", [room.id, desk.id]);
+  assert.equal((await memberByUser(db, server.id, 'd'))?.signedUp, false);
+
+  assert.equal(await finishWaitingSignUps(guild, db), 1);
+  assert.equal((await memberByUser(db, server.id, 'd'))?.signedUp, true);
+  assert.match(allPosts(desk), /<@d> Good news: a voice note is no longer needed to join, so you are signed up\. You will be placed in a pod soon\./);
+  assert.match(allPosts(stage.staff), /Sign-up 4: \*\*Dana\*\*\./);
+  assert.match(lastPost(room), /\*\*Waiting room\.\*\* You are signed up as \*\*Dana\*\*/);
+  assert.equal(await finishWaitingSignUps(guild, db), 0, 'once');
 });
 
 test('staff can give someone a different name, by the same rules', async () => {

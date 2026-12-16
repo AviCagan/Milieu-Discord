@@ -265,7 +265,7 @@ test('a waiting room gives no numbers, before or after the first pods open', () 
 test('someone moved out for going quiet is told why and how to come back', () => {
   const quiet = { nickname: 'Quiet Maple', inactive: true } as Member;
   const shown = renderWaiting(quiet, true);
-  assert.match(shown, /moved here after 3 days without a voice note/);
+  assert.match(shown, /moved here after 5 days without a voice note/);
   assert.match(shown, /Press \*\*I’m back\*\*/);
 });
 

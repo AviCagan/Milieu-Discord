@@ -152,7 +152,7 @@ export async function resetPodRoom(guild: Guild, db: Db, memberId: number, note:
     await deleteRoom(guild, member.roomChannelId);
     await setRoom(db, member.id, null);
   }
-  await ensureRooms(guild, db, { ...member, roomChannelId: null }, note);
+  await ensureRooms(guild, db, { ...member, roomChannelId: null }, note || undefined);
   if (hello && member.hello && member.nickname !== null && member.avatar !== null) {
     // And put in the new room, so their next pod can still be played it.
     const room = await fetchRoom(guild, (await memberById(db, memberId))?.roomChannelId ?? null);

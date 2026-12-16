@@ -3,7 +3,7 @@ import { after, before, test } from 'node:test';
 import type { Message } from 'discord.js';
 import type { Db } from '../src/db/client.js';
 import { getGuildSettings, memberByUser, openSeat, podName, setInviteUrl } from '../src/db/store.js';
-import { askWhyTheyLeft, handleDirectMessage, inviteLink, isInviteLink, neverSignedUpFarewell, quietFarewell } from '../src/departures.js';
+import { askWhyTheyLeft, handleDirectMessage, inviteLink, isInviteLink } from '../src/departures.js';
 import { handleLeave, kickFromServer } from '../src/members.js';
 import { nudgeUnfinishedSignUps } from '../src/signUpNudge.js';
 import { testDb } from './helpers/db.js';
@@ -144,20 +144,11 @@ test('a bot leaving is not news, and nor is someone the bot removed itself', asy
   assert.equal(dmTo('g'), '');
 });
 
-test('someone the bot removes is sent the message first, while it can still reach them, and it is on record', async () => {
-  server.join('lurker', { at: new Date(Date.now() - 5 * 24 * 3_600_000) });
-  await db.query("update guild_settings set sign_up_clock_from = now() - interval '5 days' where guild_id = $1", [server.id]);
-  const day = (hours: number) => new Date(Date.now() + hours * 3_600_000);
-  await nudgeUnfinishedSignUps(guild, db, day(0));
-  await nudgeUnfinishedSignUps(guild, db, day(21));
-  assert.ok(server.kicked.includes('lurker'));
-  const link = await inviteLink(guild, db);
-  assert.equal(dmTo('lurker'), neverSignedUpFarewell('Test server', 3, link));
-  assert.match(dmTo('lurker'), /we would like to know why.*If you want to come back, you are welcome any time: https:\/\/discord\.gg\//s);
-  assert.deepEqual(await db.query("select how, reached from departures where user_id = 'lurker'"), [{ how: 'never signed up', reached: true }]);
-
-  // A reply from them later still reaches staff.
-  assert.equal((await dmFromThem('lurker', 'lurker_l', 'Sorry, I forgot about it!')).passed, true);
-  assert.match(lastPost(stage.staff), /^\*\*Direct message to the bot\*\* from \*\*lurker_l\*\*, who left <t:\d+:R>:\n> Sorry, I forgot about it!$/);
-  assert.match(quietFarewell('Test server', 3, link), /after 3 days without a voice note in your pod.*welcome any time/s);
+test('a reply from someone who has been reminded to sign up reaches staff too', async () => {
+  server.join('lurker', { at: new Date(Date.now() - 3_600_000) });
+  await nudgeUnfinishedSignUps(guild, db, new Date());
+  assert.match(dmTo('lurker'), /^Hi, welcome to \*\*Test server\*\*!/);
+  assert.equal((await dmFromThem('lurker', 'lurker_l', 'How do I sign up on my laptop?')).passed, true);
+  assert.match(lastPost(stage.staff), /^\*\*Direct message to the bot\*\* from \*\*lurker_l\*\*:\n> How do I sign up on my laptop\?$/);
+  assert.deepEqual(server.kicked.filter((userId) => userId === 'lurker'), [], 'nobody is removed for not signing up');
 });

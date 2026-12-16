@@ -4,7 +4,6 @@ import { memberByUser, saveSettings, setFrontChannels, setReportsChannel, setSta
 import {
   INTAKE_COLOUR_PREFIX,
   INTAKE_PICTURE_PREFIX,
-  finishSignUp,
   handleColourPick,
   handleIntakeForm,
   handlePicturePick,
@@ -146,32 +145,22 @@ export async function recordIn(stage: Stage, userId: string, voiceSeconds = 6): 
 }
 
 /**
- * Sign up as this person: the form with their name on it, the picture and its colour, then the
- * last step. Returns the last thing they were told in the sign-up channel, which for a refused
- * form is the reason and otherwise is where to record their hello.
+ * Sign up as this person: the form with their name on it, then the picture and its colour,
+ * which completes the sign-up and makes their rooms. Returns the last thing they were told in
+ * the sign-up channel, which for a refused form is the reason.
  *
- * With `hello`, the last step is the real one: they record a hello in their new room, and each
- * pod they join is played it. Without it they are signed up with no hello on record, as
- * everyone was who joined before the hello existed. The older stories are told that way, so
- * that the only voices in their pods are the ones each story is about.
+ * With `hello`, they then record a voice note in their room. If they are waiting for a pod it
+ * is kept as their hello, which the pod they join is played; if signing up has just put them
+ * in a pod, it is an ordinary voice note to that pod.
  */
-export async function signUp(
-  stage: Stage,
-  userId: string,
-  form: Form,
-  options: { hello?: boolean; stopBeforeHello?: boolean } = {},
-): Promise<string> {
+export async function signUp(stage: Stage, userId: string, form: Form, options: { hello?: boolean } = {}): Promise<string> {
   let shown = await submitForm(stage, userId, form);
-  // They tap the fourth picture and the second colour, which makes their rooms.
+  // They tap the fourth picture and the second colour.
   if (shown.told.includes('Pick your picture')) {
     await pressIntake(stage, userId, `${INTAKE_PICTURE_PREFIX}3`, handlePicturePick, form.discordName);
     shown = await pressIntake(stage, userId, `${INTAKE_COLOUR_PREFIX}1`, handleColourPick, form.discordName);
   }
-  const member = await memberByUser(stage.db, stage.server.id, userId);
-  // `stopBeforeHello` leaves them where some people stop: with their rooms, and the hello still to record.
-  if (!member || !shown.told.includes('One last step') || options.stopBeforeHello) return shown.told;
-  if (options.hello) await recordIn(stage, userId);
-  else await finishSignUp(stage.server.guild, stage.db, member, null);
+  if (options.hello && shown.told.startsWith('You are in')) await recordIn(stage, userId);
   return shown.told;
 }
 

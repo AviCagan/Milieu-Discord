@@ -18,8 +18,7 @@ import { notifyStaff, podLabel } from './staff.js';
  * whatever they reply is passed to staff.
  *
  * Discord only lets a bot message someone who shares a server with it, so once a person has
- * left this one the message usually cannot reach them. When the bot itself removes someone, it
- * sends the message first, while it still can.
+ * left this one the message usually cannot reach them.
  */
 
 // People the bot removed in the last little while. Discord then reports that they left, and
@@ -66,7 +65,6 @@ export async function inviteLink(guild: Guild, db: Db): Promise<string | null> {
   return made.url;
 }
 
-const comeBack = (link: string | null) => (link ? ` If you want to come back, you are welcome any time: ${link}` : '');
 const REPLY_HERE = 'Just reply to this message: the team reads every reply.';
 
 /** What someone who left of their own accord is sent. */
@@ -77,46 +75,12 @@ export function askWhyTheyLeft(serverName: string, link: string | null): string 
   );
 }
 
-/** What someone removed for going quiet in their pod is sent, just before they are removed. */
-export function quietFarewell(serverName: string, days: number, link: string | null): string {
-  return (
-    `You have been removed from **${serverName}** after ${days} days without a voice note in your pod, and your seat has gone to someone else. ` +
-    `No hard feelings. If something about the pods did not work for you, we would like to know why, so we can improve it. ${REPLY_HERE}` +
-    comeBack(link)
-  );
-}
-
-/** What someone removed for not signing up is sent, just before they are removed. */
-export function neverSignedUpFarewell(serverName: string, days: number, link: string | null): string {
-  return (
-    `You have been removed from **${serverName}** because you had not signed up within ${days} days of joining. No hard feelings. ` +
-    `If something put you off, we would like to know why, so we can improve it. ${REPLY_HERE}` +
-    comeBack(link)
-  );
-}
-
 /** Send a direct message by account id. Returns false if Discord did not let it through. */
 export async function messageUser(guild: Guild, userId: string, text: string): Promise<boolean> {
   return guild.client.users
     .send(userId, { content: text, allowedMentions: { parse: [] } })
     .then(() => true)
     .catch(() => false);
-}
-
-/**
- * Message someone the bot is about to remove from the server, while it still can, and put the
- * departure on record. Returns whether the message reached them.
- */
-export async function farewellBeforeRemoval(
-  guild: Guild,
-  db: Db,
-  userId: string,
-  how: Exclude<DepartureHow, 'left'>,
-  text: (link: string | null) => string,
-): Promise<boolean> {
-  const reached = await messageUser(guild, userId, text(await inviteLink(guild, db)));
-  await recordDeparture(db, guild.id, userId, how, reached, new Date());
-  return reached;
 }
 
 /** Where a member was in the pilot, in a few words for staff. Read before their seat ends. */

@@ -4,23 +4,13 @@ import { blockedWith, copiesOf, memberById, podRoster, recordNote, recordedMessa
 import { loadNote } from './history.js';
 import { avatarUrl } from './nicknames.js';
 import { fetchRoom } from './rooms.js';
-import type { Settings } from './settings.js';
 import { sendVoiceNote } from './webhooks.js';
 
 /**
- * The hello: the short voice note a person records to finish signing up. It is their way in,
- * and it means nobody arrives in a pod as a silent name. Each pod they join is played it
- * straight away, under their name, as if they had just said it there.
+ * The hello: a short voice note someone can record in their waiting room. It is not needed to
+ * join. Each pod they join is played it straight away, under their name, as if they had just
+ * said it there, so they do not arrive as a silent name.
  */
-
-/** What a person is asked to record, as it reads in their room. */
-export function helloInvite(settings: Settings): string {
-  return [
-    '**One last step: say hello.** Record a short voice note here, and your sign-up is complete.',
-    `${settings.helloPrompt}\nFor example: “${settings.helloExample}”`,
-    'Hold the microphone button to record, on your phone. Your pod hears it when you join.',
-  ].join('\n\n');
-}
 
 /**
  * Play a member's hello to the pod they have just joined. It becomes a voice note of theirs in

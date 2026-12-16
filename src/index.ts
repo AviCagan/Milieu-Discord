@@ -27,6 +27,7 @@ import {
   INTAKE_START,
   handleColourPick,
   handleIntakeForm,
+  finishWaitingSignUps,
   handleIntakeStart,
   handleNameForm,
   handleNameStart,
@@ -201,6 +202,8 @@ client.once(Events.ClientReady, (ready) => {
     guarded(`sync rooms in ${guild.name}`, async () => {
       if (!(await isSetUp(guild.id))) return;
       await syncRooms(guild, db);
+      // Anyone left part-way when signing up needed a voice note is signed up now that it does not.
+      await finishWaitingSignUps(guild, db);
       // A new version of the bot can change how sign-up works, and what the sign-up message says with it.
       await refreshIntakeMessage(guild, db).catch((error) => console.error(`Could not refresh the sign-up message in ${guild.name}:`, error));
       // Whatever was posted in members' rooms while the bot was offline is dealt with now.

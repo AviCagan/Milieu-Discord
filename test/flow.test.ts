@@ -64,8 +64,9 @@ test('a new version of the bot brings its sign-up message up to date, and leaves
 
   assert.equal(await refreshIntakeMessage(guild, db), true);
   assert.equal(posted.content, intakeMessage().content);
-  assert.match(posted.content, /record one short voice note to say hello/);
-  assert.match(posted.content, /Anyone who has not signed up within 3 days of joining, or who goes 3 days without a voice note in their pod, is removed from the server/);
+  assert.match(posted.content, /answer a few quick questions and pick a picture, and you are in/);
+  assert.match(posted.content, /anyone who goes 5 days without a voice note is moved out of their pod, and can rejoin one/);
+  assert.doesNotMatch(posted.content, /removed from the server|voice note to say hello/);
   assert.deepEqual(posted.buttons, ['Get started']);
   assert.equal(await refreshIntakeMessage(guild, db), false, 'nothing to change the second time');
   assert.equal(stage.intake.visible.length, 2, 'no second sign-up message is posted');
@@ -76,7 +77,7 @@ test('the sign-up form refuses staff accounts and a name someone here already ha
   assert.match(await signUp(stage, 'admin', { nickname: 'The Boss', gender: 'man' }), /Staff accounts cannot join/);
   assert.equal(server.named('waiting-room').length, 0, 'no rooms are made for a refused sign-up');
 
-  assert.match(await signUp(stage, 'u1', { nickname: 'Amber Fox', gender: 'woman' }), /One last step/);
+  assert.match(await signUp(stage, 'u1', { nickname: 'Amber Fox', gender: 'woman' }), /^You are in as \*\*Amber Fox\*\*\. Your room is <#\d+> and your front desk is <#\d+>\.$/);
   assert.equal((await memberByUser(db, server.id, 'u1'))?.signedUp, true);
   // If someone else already goes by a name, whatever its capitals, the person is asked for another.
   assert.match(await signUp(stage, 'u2', { nickname: 'amber fox', gender: 'woman' }), /Someone here already goes by \*\*amber fox\*\*/);

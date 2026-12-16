@@ -1,48 +1,44 @@
 import { MessageFlags, type ButtonInteraction, type Guild } from 'discord.js';
 import { postDueCheckins, remindCheckins } from './checkins.js';
-import { farewellBeforeRemoval, quietFarewell } from './departures.js';
 import type { Db } from './db/client.js';
 import {
   clearNudges,
   endSeat,
   getGuildSettings,
-  markLeft,
   memberById,
   memberByUser,
   seatActivity,
   seatedRooms,
   setInactive,
   setNudgesSent,
-  takeBackSignUp,
   type SeatActivity,
 } from './db/store.js';
-import { kickFromServer, kickProblem, resetPodRoom } from './members.js';
+import { resetPodRoom } from './members.js';
 import { tellAtDesk } from './notify.js';
 import { settlePods } from './placement.js';
 import { refreshPodCards } from './podCard.js';
 import { setInactiveRoleFor } from './roles.js';
-import { deleteRoom, fetchRoom } from './rooms.js';
+import { fetchRoom } from './rooms.js';
 import { notifyStaff, podLabel } from './staff.js';
-import { INACTIVE_AFTER_DAYS } from './waiting.js';
-import { forgetWebhook } from './webhooks.js';
+import { INACTIVE_AFTER_DAYS, backButton } from './waiting.js';
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
 
-/** Hours of silence before the first and second private nudge. The second is the last before they lose their place. */
-export const NUDGE_AFTER_HOURS = [24, 48] as const;
+/** Hours of silence before the first and second private nudge. The second comes the day before they are moved out. */
+export const NUDGE_AFTER_HOURS = [48, (INACTIVE_AFTER_DAYS - 1) * 24] as const;
 
 // The wording changes from nudge to nudge and member to member, so it does not read as a form letter.
 const NUDGES: readonly (readonly string[])[] = [
   [
-    'Your pod has not heard from you since yesterday. One short voice note is plenty.',
-    'It has been a day. Your pod would like to hear how you are, even in ten seconds.',
-    'A quiet day. Say hello to your pod with a quick voice note when you have a moment.',
+    'Your pod has not heard from you in a couple of days. One short voice note is plenty.',
+    'It has been a couple of days. Your pod would like to hear how you are, even in ten seconds.',
+    'A quiet couple of days. Say hello to your pod with a quick voice note when you have a moment.',
   ],
   [
-    'Two days without a note from you. One more quiet day and you are removed from the server, and your seat goes to someone waiting; a few words will keep it.',
-    'Your pod has missed your voice for two days. Send any small update by tomorrow to keep your place: after three quiet days people are removed from the server.',
-    'It has been two days. One voice note by tomorrow keeps you in your pod. After three quiet days people are removed from the server.',
+    `${INACTIVE_AFTER_DAYS - 1} days without a note from you. If your pod does not hear from you by tomorrow, you will be moved out of it until you are back; a few words keep your seat.`,
+    `Your pod has missed your voice for ${INACTIVE_AFTER_DAYS - 1} days. One voice note by tomorrow keeps your seat. After that you are moved out until you are ready to come back.`,
+    `It has been ${INACTIVE_AFTER_DAYS - 1} days. Send any small update by tomorrow to stay in your pod. If not, you will be moved out of it, and can rejoin one whenever you are ready, with one button.`,
   ],
 ];
 
@@ -54,9 +50,28 @@ async function sendNudge(guild: Guild, db: Db, seat: SeatActivity, level: 1 | 2)
   await setNudgesSent(db, seat.seatId, level);
 }
 
-/** Tell a pod that someone has gone, and bring its cards up to date. */
-async function tellPod(guild: Guild, db: Db, seat: SeatActivity): Promise<void> {
+/**
+ * Someone has gone quiet for too long: free their seat, give them the inactive role and put
+ * them in a waiting room, where they stay until they press "I'm back". Nobody is removed from
+ * the server for going quiet.
+ */
+async function moveToWaitingRoom(guild: Guild, db: Db, seat: SeatActivity, now: Date): Promise<void> {
   const { settings } = await getGuildSettings(db, guild.id);
+  const label = await podLabel(db, seat.podId);
+  await endSeat(db, seat.memberId, 'inactive');
+  await setInactive(db, seat.memberId, now);
+  await resetPodRoom(guild, db, seat.memberId, '');
+  const member = await memberById(db, seat.memberId);
+  if (member) {
+    await setInactiveRoleFor(guild, db, member.userId, true);
+    await tellAtDesk(guild, db, member.deskChannelId, {
+      content:
+        `You have been moved out of your pod after ${INACTIVE_AFTER_DAYS} days without a voice note, and your seat has gone to someone waiting. ` +
+        'No problem: whenever you are ready, press **I’m back** and you will join a pod that has room.',
+      components: [backButton()],
+    });
+  }
+
   await refreshPodCards(guild, db, seat.podId, settings.noteCapSeconds);
   for (const roomId of await seatedRooms(db, guild.id, seat.podId)) {
     const room = await fetchRoom(guild, roomId);
@@ -64,81 +79,20 @@ async function tellPod(guild: Guild, db: Db, seat: SeatActivity): Promise<void> 
       ?.send({ content: `**${seat.nickname}** has gone quiet and is no longer in your pod.`, allowedMentions: { parse: [] } })
       .catch(() => undefined);
   }
-}
-
-
-/**
- * Someone has gone quiet for too long: they are removed from the server, and their seat is
- * freed for someone waiting. Their sign-up is taken back, so if they come back they sign up
- * again, hello and all; their record stays. Returns why they could not be removed, in which
- * case nothing has been changed, or null once they are gone.
- */
-async function removeFromServer(guild: Guild, db: Db, seat: SeatActivity): Promise<string | null> {
-  const member = await memberById(db, seat.memberId);
-  if (!member) return 'Their record could not be found.';
-  const problem = await kickProblem(guild, member.userId);
-  if (problem) return problem;
-
-  const label = await podLabel(db, seat.podId);
-  // Told first, while the bot can still reach them, with a link back and a request to say why.
-  // Someone whose direct messages are closed is removed all the same.
-  await farewellBeforeRemoval(guild, db, member.userId, 'quiet', (link) => quietFarewell(guild.name, INACTIVE_AFTER_DAYS, link));
-  await endSeat(db, member.id, 'inactive');
-  for (const channelId of [member.roomChannelId, member.deskChannelId]) {
-    if (!channelId) continue;
-    forgetWebhook(channelId);
-    await deleteRoom(guild, channelId);
-  }
-  await takeBackSignUp(db, member.id, null);
-  const failed = await kickFromServer(guild, member.userId);
-  if (!failed) await markLeft(db, member.id);
-
-  await tellPod(guild, db, seat);
-  await notifyStaff(
-    guild,
-    db,
-    `**${seat.nickname}** was removed from the server after ${INACTIVE_AFTER_DAYS} days without a voice note in ${label}.` +
-      (failed ? ` They are out of their pod and signed out, but still in the server: ${failed}` : ''),
-  );
-  return null;
+  await notifyStaff(guild, db, `**${seat.nickname}** was moved from ${label} to the waiting room as inactive.`);
 }
 
 /**
- * The fallback when the bot cannot remove someone from the server: free their seat, give them
- * the inactive role and put them in a waiting room, where they stay until they say they are back.
- */
-async function moveToWaitingRoom(guild: Guild, db: Db, seat: SeatActivity, now: Date, why: string): Promise<void> {
-  const { settings } = await getGuildSettings(db, guild.id);
-  const label = await podLabel(db, seat.podId);
-  await endSeat(db, seat.memberId, 'inactive');
-  await setInactive(db, seat.memberId, now);
-  await resetPodRoom(
-    guild,
-    db,
-    seat.memberId,
-    `You have been moved to the waiting room after ${INACTIVE_AFTER_DAYS} days without a voice note. ` +
-      'Press **I’m back** there whenever you want to rejoin.',
-  );
-  const member = await memberById(db, seat.memberId);
-  if (member) await setInactiveRoleFor(guild, db, member.userId, true);
-
-  await tellPod(guild, db, seat);
-  await notifyStaff(guild, db, `**${seat.nickname}** was moved from ${label} to the waiting room as inactive. ${why}`);
-}
-
-/**
- * The regular check on every seated member: nudge the quiet ones, remove from the server
- * anyone silent for three days, then fill seats, form and combine pods, post the weekly
- * check-in to pods that have entered a new week, and remind anyone who has not answered
+ * The regular check on every seated member: nudge the quiet ones, move anyone silent for five
+ * days out of their pod into a waiting room, then fill seats, form and combine pods, post the
+ * weekly check-in to pods that have entered a new week, and remind anyone who has not answered
  * the last one after a day.
  */
 export async function runHabitSweep(guild: Guild, db: Db, now: Date): Promise<void> {
   for (const seat of await seatActivity(db, guild.id)) {
     const quietMs = now.getTime() - seat.lastActiveAt.getTime();
     if (quietMs >= INACTIVE_AFTER_DAYS * DAY_MS) {
-      const stuck = await removeFromServer(guild, db, seat);
-      // If the bot is not able to remove them, they are at least moved out of the pod.
-      if (stuck) await moveToWaitingRoom(guild, db, seat, now, stuck);
+      await moveToWaitingRoom(guild, db, seat, now);
     } else if (quietMs >= NUDGE_AFTER_HOURS[1] * HOUR_MS && seat.nudgesSent < 2) {
       await sendNudge(guild, db, seat, 2);
     } else if (quietMs >= NUDGE_AFTER_HOURS[0] * HOUR_MS && seat.nudgesSent < 1) {
@@ -158,7 +112,8 @@ export async function memberSpoke(db: Db, seatId: number): Promise<void> {
 /** "I'm back" in a waiting room: lift the inactive mark and place the member where there is room. */
 export async function handleBack(interaction: ButtonInteraction<'cached'>, db: Db): Promise<void> {
   const member = await memberByUser(db, interaction.guildId, interaction.user.id);
-  if (!member || member.roomChannelId !== interaction.channelId) {
+  // The button is in their waiting room and at their front desk.
+  if (!member || (member.roomChannelId !== interaction.channelId && member.deskChannelId !== interaction.channelId)) {
     await interaction.reply({ content: 'Only the member this room belongs to can do that.', flags: MessageFlags.Ephemeral });
     return;
   }

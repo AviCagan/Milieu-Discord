@@ -28,20 +28,18 @@ import {
   setAvatar,
   setHello,
   setNickname,
-  setWaitingMessage,
+  signedUpButUnfinished,
   type Member,
 } from './db/store.js';
 import { LONELY_OPTIONS } from './checkins.js';
-import { helloInvite } from './hello.js';
 import { canTakePart, ensureRooms } from './members.js';
 import { AVATAR_COUNT, AVATAR_SHEET, COLOURS, PICTURES, PICTURE_EMOJI, avatarOf, avatarParts, avatarStrip, cleanName } from './nicknames.js';
-import { pinging } from './notify.js';
+import { tellAtDesk } from './notify.js';
 import { settlePods } from './placement.js';
-import { fetchRoom } from './rooms.js';
 import { AGE_BANDS, GENDERS, type Gender, type Settings } from './settings.js';
 import { notifyStaff } from './staff.js';
 import { TRANSCRIPT_NOTICE, transcriptsOn } from './transcripts.js';
-import { INACTIVE_AFTER_DAYS, SIGN_UP_WITHIN_DAYS } from './waiting.js';
+import { INACTIVE_AFTER_DAYS } from './waiting.js';
 import { PRIVACY_NOTE } from './wording.js';
 
 // The number of sign-ups at which staff are reminded they can start varying pod size.
@@ -61,8 +59,8 @@ const GENDER_LABELS: Record<Gender, string> = { man: 'Male', woman: 'Female', ot
 
 /** What everyone is told before they sign up about staying in a pod. */
 export const STAY_ACTIVE =
-  `Pods are for people who take part. Anyone who has not signed up within ${SIGN_UP_WITHIN_DAYS} days of joining, ` +
-  `or who goes ${INACTIVE_AFTER_DAYS} days without a voice note in their pod, is removed from the server. You are always welcome back.`;
+  `Pods are for people who take part: anyone who goes ${INACTIVE_AFTER_DAYS} days without a voice note is moved out of their pod, ` +
+  'and can rejoin one whenever they are ready by pressing one button.';
 
 /** The sign-up message at the top of the shared rules-and-intake channel. */
 export function intakeMessage(): MessageCreateOptions {
@@ -71,9 +69,8 @@ export function intakeMessage(): MessageCreateOptions {
       '**Join a pod.** A pod is a small group that talks only by voice note. ' +
         'Your pod never sees your Discord profile, only the first name or nickname you give and the picture you pick.',
       '',
-      'Press **Get started** to answer a few quick questions and pick a picture. Then you record one short voice note to say hello, ' +
-        'and you are in: your pod hears it when you join. Two private rooms appear below: a waiting room that becomes your pod, ' +
-        'and a front desk that is just you and the bot.',
+      'Press **Get started** to answer a few quick questions and pick a picture, and you are in. Two private rooms then appear below: ' +
+        'a waiting room that becomes your pod, and a front desk that is just you and the bot.',
       '',
       STAY_ACTIVE,
       '',
@@ -228,15 +225,11 @@ const isSigningUp = (member: Member | undefined): member is Member =>
   member !== undefined && !member.signedUp && !member.removed && !member.host && member.gender !== null;
 
 /**
- * Whether this person has done everything but record their hello: they have a name and a
- * room to record it in. The voice note they post there completes their sign-up.
+ * Whether this person got as far as their rooms when signing up needed a hello. A hello is no
+ * longer needed, so they are signed up at the next chance; a voice note from them also does it.
  */
 export const owesHello = (member: Member | undefined): boolean =>
   isSigningUp(member) && member.nickname !== null && member.roomChannelId !== null;
-
-/** Where someone who owes only their hello is sent to record it. */
-const recordHello = (member: Member) =>
-  `**One last step.** Record a short voice note in <#${member.roomChannelId}> to say hello, and you are in. It tells you what to say.`;
 
 /** "Get started" was pressed in the shared channel. Everything said back is visible only to that person. */
 export async function handleIntakeStart(interaction: ButtonInteraction<'cached'>, db: Db): Promise<void> {
@@ -269,9 +262,9 @@ export async function handleIntakeStart(interaction: ButtonInteraction<'cached'>
     if (member.nickname === null) {
       await interaction.reply({ ...nameChoice('You still need a name.'), flags: MessageFlags.Ephemeral });
     } else if (member.roomChannelId !== null) {
+      // They stopped where a hello used to be needed. It is not any more, so they are in.
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-      // Their room is put back if it has gone, with the invitation to record in it.
-      await interaction.editReply(recordHello(await roomForHello(interaction.guild, db, member)));
+      await interaction.editReply(await signUpNow(interaction.guild, db, member));
     } else {
       await showPictures((message) => interaction.reply({ ...message, flags: MessageFlags.Ephemeral }));
     }
@@ -394,32 +387,7 @@ export async function handlePictureAgain(interaction: ButtonInteraction<'cached'
   await showPictures((message) => interaction.update({ ...message, attachments: [] }));
 }
 
-/**
- * Make sure someone who owes their hello has the room to record it in, with the invitation
- * posted there. Returns their record with the rooms on it.
- */
-async function roomForHello(guild: Guild, db: Db, member: Member): Promise<Member> {
-  const had = await fetchRoom(guild, member.roomChannelId);
-  await ensureRooms(guild, db, member, undefined, true);
-  const current = (await memberById(db, member.id)) ?? member;
-  if (!had) {
-    const { settings } = await getGuildSettings(db, guild.id);
-    const room = await fetchRoom(guild, current.roomChannelId);
-    // The mention takes them to the room, where the last step is waiting. Once they have signed
-    // up, this same message becomes the waiting room's, so the room is not left with both.
-    const posted = await room?.send(pinging(current.userId, helloInvite(settings))).catch((error) => {
-      console.error('Could not post the hello invitation:', error);
-      return null;
-    });
-    if (posted) await setWaitingMessage(db, current.id, posted.id);
-  }
-  return current;
-}
-
-/**
- * A colour was tapped: the picture is settled. Their two rooms are made, and the last step is
- * to record a hello in the first of them.
- */
+/** A colour was tapped: the picture is settled, so the sign-up is complete and their two rooms are made. */
 export async function handleColourPick(interaction: ButtonInteraction<'cached'>, db: Db): Promise<void> {
   const member = await memberByUser(db, interaction.guildId, interaction.user.id);
   const colour = Number(interaction.customId.slice(INTAKE_COLOUR_PREFIX.length));
@@ -434,8 +402,36 @@ export async function handleColourPick(interaction: ButtonInteraction<'cached'>,
   // Making two rooms takes longer than Discord waits for an answer, so acknowledge first.
   await interaction.deferUpdate();
   await setAvatar(db, member.id, avatarOf(avatarParts(member.avatar ?? 0).picture, colour));
-  const ready = await roomForHello(interaction.guild, db, member);
-  await interaction.editReply({ content: recordHello(ready), components: [], attachments: [] });
+  const signed = (await memberById(db, member.id)) ?? member;
+  await interaction.editReply({ content: await signUpNow(interaction.guild, db, signed), components: [], attachments: [] });
+}
+
+/** Complete someone's sign-up now, and say what to tell them. */
+async function signUpNow(guild: Guild, db: Db, member: Member): Promise<string> {
+  if (!(await finishSignUp(guild, db, member, null))) {
+    return `Someone else has just taken the name **${member.nickname}**. Press **Get started** to choose another; your other answers are saved.`;
+  }
+  const current = (await memberById(db, member.id)) ?? member;
+  return `You are in as **${member.nickname}**. ${roomLinks(current)}`;
+}
+
+/**
+ * Sign up everyone who stopped where a hello used to be needed: they have a name and their
+ * rooms, and only the voice note was left. They are told at their front desk. Run at start-up.
+ */
+export async function finishWaitingSignUps(guild: Guild, db: Db): Promise<number> {
+  let finished = 0;
+  for (const member of await signedUpButUnfinished(db, guild.id)) {
+    if (!(await finishSignUp(guild, db, member, null))) continue;
+    finished += 1;
+    await tellAtDesk(
+      guild,
+      db,
+      member.deskChannelId,
+      'Good news: a voice note is no longer needed to join, so you are signed up. You will be placed in a pod soon.',
+    );
+  }
+  return finished;
 }
 
 const START_AGAIN = { content: 'Press **Get started** to sign up.', components: [] };

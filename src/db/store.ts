@@ -244,6 +244,18 @@ export async function setDesk(db: Db, memberId: number, channelId: string | null
   await db.query('update members set desk_channel_id = $2 where id = $1', [memberId, channelId]);
 }
 
+/** People who got as far as their rooms when signing up needed a hello, and never recorded it. */
+export async function signedUpButUnfinished(db: Db, guildId: string): Promise<Member[]> {
+  const rows = await db.query<MemberRow>(
+    `select * from members
+     where guild_id = $1 and signed_up_at is null and nickname is not null and gender is not null and age_band is not null
+       and room_channel_id is not null and left_at is null and removed_at is null and not host
+     order by id`,
+    [guildId],
+  );
+  return rows.map(toMember);
+}
+
 /** The rooms of people who have done everything but record the hello that completes their sign-up. */
 export async function helloRooms(db: Db, guildId: string): Promise<string[]> {
   const rows = await db.query<{ room_channel_id: string }>(

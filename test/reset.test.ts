@@ -90,7 +90,7 @@ test('a reset clears every member room, pod and sign-up, and leaves the server r
 });
 
 test('after a reset the same people sign up afresh, and the launch number applies again', async () => {
-  assert.match(await signUp(stage, 'a', { nickname: 'Amber Fox', gender: 'woman' }), /One last step/);
+  assert.match(await signUp(stage, 'a', { nickname: 'Amber Fox', gender: 'woman' }), /You are in as \*\*Amber Fox\*\*/);
   await signUp(stage, 'b', { nickname: 'Blue Heron', gender: 'woman' });
   const room = await podRoomOf(stage, 'a');
   assert.equal(room.name, 'waiting-room');
