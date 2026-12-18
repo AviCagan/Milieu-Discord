@@ -19,6 +19,11 @@ export interface Settings {
   notesInARow: number;
   /** How long someone who has reached `notesInARow` waits, in minutes, if nobody else speaks. */
   cooldownMinutes: number;
+  /**
+   * Someone who has sent more than this many voice notes in their pod is never moved out of it
+   * for going quiet: they have shown they take part. 0 means everyone can be moved out.
+   */
+  keepAfterNotes: number;
   /** Hour of the day, UTC, when every pod gets its next prompt from the daily list. */
   promptHourUtc: number;
   /** Hour of the day, UTC, when the daily digest is posted. */
@@ -38,6 +43,7 @@ export const DEFAULT_SETTINGS: Settings = {
   noteCapSeconds: 60,
   notesInARow: 2,
   cooldownMinutes: 30,
+  keepAfterNotes: 10,
   promptHourUtc: 15,
   digestHourUtc: 14,
   interests: [
@@ -70,6 +76,7 @@ const LIMITS = {
   noteCapSeconds: { min: 5, max: 1200 },
   notesInARow: { min: 0, max: 20 },
   cooldownMinutes: { min: 1, max: 1440 },
+  keepAfterNotes: { min: 0, max: 1000 },
   promptHourUtc: { min: 0, max: 23 },
   digestHourUtc: { min: 0, max: 23 },
 } as const;

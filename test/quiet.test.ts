@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import type { ButtonInteraction } from 'discord.js';
 import type { Db } from '../src/db/client.js';
-import { counts, memberByUser, openSeat } from '../src/db/store.js';
+import { counts, memberByUser, openSeat, saveSettings } from '../src/db/store.js';
 import { handleBack, runHabitSweep } from '../src/habit.js';
 import { handleRoomMessage } from '../src/relay.js';
 import { BACK_BUTTON } from '../src/waiting.js';
@@ -97,4 +97,36 @@ test('they come back with the button at their front desk, and join a pod that ha
   assert.equal(await podOf('f'), pod);
   assert.match(allPosts(stage.staff), /\*\*Coral\*\* is back and waiting for a pod\./);
   assert.match(await back('c', (await deskOf(stage, 'c')).id), /already on the waiting list/, 'the button does nothing a second time');
+});
+
+test('someone who has sent more than 10 voice notes in their pod is never moved out for going quiet', async () => {
+  const pod = (await podOf('c')) ?? 0;
+  // Ember has sent 11 notes in this pod, and Fern exactly 10.
+  for (let note = 0; note < 11; note += 1) await speak('e', 130 + note / 60);
+  for (let note = 0; note < 10; note += 1) await speak('f', 130 + note / 60);
+  const [emberDesk, emberRoom] = [await deskOf(stage, 'e'), await podRoomOf(stage, 'e')];
+
+  // Then both go quiet for a week, while Coral keeps talking.
+  for (const hours of [180, 230, 270, 300]) {
+    await speak('c', hours);
+    await runHabitSweep(guild, db, later(hours + 1));
+  }
+  assert.equal(await podOf('e'), pod, 'Ember stays in her pod');
+  assert.equal(emberRoom.deleted, false);
+  assert.deepEqual(server.rolesOf('e'), []);
+  assert.equal(await podOf('f'), undefined, 'Fern, with 10, is moved out like anyone else');
+  assert.match(allPosts(stage.staff), /\*\*Fern\*\* was moved from Pod 5\d\d to the waiting room as inactive\./);
+  assert.doesNotMatch(allPosts(stage.staff), /\*\*Ember\*\* was moved/);
+
+  // She gets the gentle first nudge, never the one that says she will be moved out.
+  assert.match(allPosts(emberDesk), /couple of days/);
+  assert.doesNotMatch(allPosts(emberDesk), /moved out/);
+});
+
+test('staff can change the number, or turn it off so that anyone quiet for five days is moved out', async () => {
+  await saveSettings(db, server.id, { keepAfterNotes: 0 });
+  await speak('c', 320);
+  await runHabitSweep(guild, db, later(321));
+  assert.equal(await podOf('e'), undefined);
+  assert.match(allPosts(stage.staff), /\*\*Ember\*\* was moved from Pod 5\d\d to the waiting room as inactive\./);
 });

@@ -61,6 +61,7 @@ const NUMBER_OPTIONS: { option: string; setting: NumberSetting; description: str
   { option: 'note_cap_seconds', setting: 'noteCapSeconds', description: 'Longest voice note, in seconds' },
   { option: 'notes_in_a_row', setting: 'notesInARow', description: 'Voice notes one person can send in a row; 0 for no limit' },
   { option: 'cooldown_minutes', setting: 'cooldownMinutes', description: 'Minutes they then wait, unless someone else speaks first' },
+  { option: 'keep_after_notes', setting: 'keepAfterNotes', description: 'More voice notes than this in their pod and they are never moved out for going quiet; 0 for none' },
   { option: 'prompt_hour_utc', setting: 'promptHourUtc', description: 'Hour the daily prompt goes out, 0 to 23, UTC' },
   { option: 'digest_hour_utc', setting: 'digestHourUtc', description: 'Hour of the daily digest, 0 to 23, UTC' },
 ];
@@ -306,6 +307,9 @@ function describeSettings(settings: Settings): string {
     settings.notesInARow > 0
       ? `Voice notes in a row: ${settings.notesInARow}, then a wait of ${settings.cooldownMinutes} minutes unless someone else speaks`
       : 'Voice notes in a row: no limit',
+    settings.keepAfterNotes > 0
+      ? `Moved out after 5 quiet days: everyone except those with more than ${settings.keepAfterNotes} voice notes in their pod`
+      : 'Moved out after 5 quiet days: everyone',
     `Daily prompt: ${settings.promptHourUtc}:00 UTC`,
     `Daily digest: ${settings.digestHourUtc}:00 UTC`,
     `Optional hello, offered in the waiting room: ${settings.helloPrompt} For example: “${settings.helloExample}”`,

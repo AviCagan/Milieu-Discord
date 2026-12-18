@@ -1022,6 +1022,8 @@ export interface SeatActivity {
   /** The later of joining the pod and the last note sent in it. */
   lastActiveAt: Date;
   nudgesSent: number;
+  /** How many voice notes they have sent in this pod. */
+  notesInPod: number;
 }
 
 export async function seatActivity(db: Db, guildId: string): Promise<SeatActivity[]> {
@@ -1033,9 +1035,11 @@ export async function seatActivity(db: Db, guildId: string): Promise<SeatActivit
     desk_channel_id: string | null;
     last_active_at: Date | string;
     nudges_sent: number;
+    notes_in_pod: number;
   }>(
     `select s.id as seat_id, s.pod_id, s.member_id, m.nickname, m.desk_channel_id, s.nudges_sent,
-       greatest(s.joined_at, coalesce((select max(n.sent_at) from notes n where n.seat_id = s.id), s.joined_at)) as last_active_at
+       greatest(s.joined_at, coalesce((select max(n.sent_at) from notes n where n.seat_id = s.id), s.joined_at)) as last_active_at,
+       (select count(*)::int from notes n where n.pod_id = s.pod_id and n.member_id = s.member_id) as notes_in_pod
      from seats s join members m on m.id = s.member_id join pods p on p.id = s.pod_id
      where p.guild_id = $1 and p.closed_at is null and s.left_at is null and not s.host
      order by s.id`,
@@ -1049,6 +1053,7 @@ export async function seatActivity(db: Db, guildId: string): Promise<SeatActivit
     deskChannelId: row.desk_channel_id,
     lastActiveAt: new Date(row.last_active_at),
     nudgesSent: row.nudges_sent,
+    notesInPod: row.notes_in_pod,
   }));
 }
 

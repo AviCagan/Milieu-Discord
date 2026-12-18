@@ -87,11 +87,19 @@ async function moveToWaitingRoom(guild: Guild, db: Db, seat: SeatActivity, now: 
  * days out of their pod into a waiting room, then fill seats, form and combine pods, post the
  * weekly check-in to pods that have entered a new week, and remind anyone who has not answered
  * the last one after a day.
+ *
+ * Someone who has sent more voice notes in their pod than the `keepAfterNotes` setting is
+ * never moved out of it for going quiet. They get the first, gentle nudge, but not the one
+ * that says they will be moved out.
  */
 export async function runHabitSweep(guild: Guild, db: Db, now: Date): Promise<void> {
+  const { settings } = await getGuildSettings(db, guild.id);
   for (const seat of await seatActivity(db, guild.id)) {
     const quietMs = now.getTime() - seat.lastActiveAt.getTime();
-    if (quietMs >= INACTIVE_AFTER_DAYS * DAY_MS) {
+    const kept = settings.keepAfterNotes > 0 && seat.notesInPod > settings.keepAfterNotes;
+    if (kept) {
+      if (quietMs >= NUDGE_AFTER_HOURS[0] * HOUR_MS && seat.nudgesSent < 1) await sendNudge(guild, db, seat, 1);
+    } else if (quietMs >= INACTIVE_AFTER_DAYS * DAY_MS) {
       await moveToWaitingRoom(guild, db, seat, now);
     } else if (quietMs >= NUDGE_AFTER_HOURS[1] * HOUR_MS && seat.nudgesSent < 2) {
       await sendNudge(guild, db, seat, 2);
