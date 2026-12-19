@@ -467,12 +467,12 @@ test('the export gives staff every answer and every member as spreadsheets, unde
   const members = files.members.trimEnd().split('\r\n');
   assert.equal(
     members[0],
-    'nickname,gender,age_range,interests,signed_up_on,status,pod_id,pod_number,pod_kind,pod_ages,voice_notes,audio_seconds,last_note_on',
+    'nickname,gender,age_range,interests,signed_up_on,status,pod_id,pod_number,pod_kind,pod_ages,voice_notes,audio_seconds,last_note_on,hoping_for,keep_coming_back,heard_about_us',
   );
   assert.equal(members.length, 1 + 4);
-  assert.match(members[1] ?? '', new RegExp(`^Amber Fox,male,25-34,Music; Books,${today},in a pod,${podId},${name},male,(narrow|any),0,0,$`));
-  assert.match(members[2] ?? '', new RegExp(`^Blue Heron,male,25-34,Music; Books,${today},in a pod,${podId},${name},male,(narrow|any),2,20,${today}$`));
-  assert.match(members[4] ?? '', new RegExp(`^Zinc Lynx,male,25-34,Music; Books,${today},waiting,,,,,0,0,$`));
+  assert.match(members[1] ?? '', new RegExp(`^Amber Fox,male,25-34,Music; Books,${today},in a pod,${podId},${name},male,(narrow|any),0,0,,,,$`));
+  assert.match(members[2] ?? '', new RegExp(`^Blue Heron,male,25-34,Music; Books,${today},in a pod,${podId},${name},male,(narrow|any),2,20,${today},,,$`));
+  assert.match(members[4] ?? '', new RegExp(`^Zinc Lynx,male,25-34,Music; Books,${today},waiting,,,,,0,0,,,,$`));
 });
 
 test('muting stops notes passing between two members in both directions, and taking the reaction off undoes it', async () => {

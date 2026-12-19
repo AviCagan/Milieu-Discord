@@ -157,7 +157,8 @@ test('the colour completes the sign-up and makes their two rooms, with no voice 
   // The waiting room offers a hello, but nothing waits on it.
   assert.equal(
     lastPost(room),
-    '**Waiting room.** You are signed up as **Margaret**.\nPods will start soon, once we have enough people.\nThis room becomes your pod.\n\n' +
+    '**Waiting room.** You are signed up as **Margaret**.\nPods will start soon, once we have enough people.\nThis room becomes your pod.\n' +
+      'While you wait, there are three quick questions for you at your front desk.\n\n' +
       '**Optional:** say hello while you wait. Tell your pod your name, where you are from, and a food you love.\n' +
       'For example: “Hi, I’m Margaret, I’m from Melbourne and I love pizza.”\n' +
       'Record a short voice note here, on your phone, and your pod hears it when you join.',

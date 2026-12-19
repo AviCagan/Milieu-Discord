@@ -36,6 +36,8 @@ export interface Member {
   host: boolean;
   /** The voice note they recorded to finish signing up, which each pod they join is played. */
   hello: Hello | null;
+  /** Whether they have answered the welcome questions at their front desk. */
+  welcomeAnswered: boolean;
   /**
    * The nicknames offered to them while they sign up, one list per round. The last is the one
    * they are choosing from; it is empty once they have signed up.
@@ -64,6 +66,7 @@ interface MemberRow extends Row {
   hello_message_id: string | null;
   hello_seconds: number | null;
   hello_note_id: number | null;
+  welcome_answered_at: Date | null;
   nickname_offers: unknown;
 }
 
@@ -88,6 +91,7 @@ const toMember = (row: MemberRow): Member => ({
     row.hello_channel_id && row.hello_message_id
       ? { channelId: row.hello_channel_id, messageId: row.hello_message_id, seconds: Number(row.hello_seconds ?? 0), noteId: row.hello_note_id }
       : null,
+  welcomeAnswered: row.welcome_answered_at !== null,
   nicknameOffers: Array.isArray(row.nickname_offers)
     ? row.nickname_offers.filter((round): round is string[] => Array.isArray(round) && round.every((name) => typeof name === 'string'))
     : [],
@@ -1838,6 +1842,7 @@ export async function eraseMember(db: Db, memberId: number): Promise<void> {
     await tx.query('delete from pod_recaps where pod_id in (select pod_id from notes where member_id = $1 and transcript is not null)', [memberId]);
     await tx.query('update notes set transcript = null where member_id = $1', [memberId]);
     await tx.query('delete from recap_waiting where member_id = $1', [memberId]);
+    await tx.query('delete from welcome_answers where member_id = $1', [memberId]);
     await tx.query(`update member_reports set details = '' where reporter_id = $1`, [memberId]);
     await tx.query(
       'delete from intake_nudges n using members m where m.id = $1 and n.guild_id = m.guild_id and n.user_id = m.user_id',
@@ -1951,6 +1956,51 @@ export async function recordLastCall(db: Db, guildId: string, userId: string, no
      on conflict (guild_id, user_id) do update set last_call_at = excluded.last_call_at`,
     [guildId, userId, now, reached],
   );
+}
+
+// ---- The welcome questions ----
+
+/** Put on record that someone has been sent the welcome questions. */
+export async function setWelcomeAsked(db: Db, memberId: number, now: Date): Promise<void> {
+  await db.query('update members set welcome_asked_at = $2 where id = $1', [memberId, now]);
+}
+
+/** Keep someone's answers to the welcome questions. Answering again replaces what they said. */
+export async function saveWelcomeAnswers(db: Db, memberId: number, answers: { question: string; answer: string }[], now: Date): Promise<void> {
+  await db.transaction(async (tx) => {
+    for (const { question, answer } of answers) {
+      await tx.query(
+        `insert into welcome_answers (member_id, question, answer, answered_at) values ($1, $2, $3, $4)
+         on conflict (member_id, question) do update set answer = excluded.answer, answered_at = excluded.answered_at`,
+        [memberId, question, answer, now],
+      );
+    }
+    await tx.query('update members set welcome_answered_at = $2 where id = $1', [memberId, now]);
+  });
+}
+
+/** Signed-up members waiting for a pod who have not been sent the welcome questions, nor answered them. */
+export async function waitingWithoutWelcome(db: Db, guildId: string): Promise<Member[]> {
+  const rows = await db.query<MemberRow>(
+    `select m.* from members m
+     where m.guild_id = $1 and m.signed_up_at is not null and m.left_at is null and m.removed_at is null and not m.host
+       and m.welcome_asked_at is null and m.welcome_answered_at is null and m.desk_channel_id is not null
+       and not exists (select 1 from seats s where s.member_id = m.id and s.left_at is null)
+     order by m.id`,
+    [guildId],
+  );
+  return rows.map(toMember);
+}
+
+// ---- Changes made once ----
+
+/** Claim a one-time task for a server. Returns false if it has been done there already. */
+export async function claimOneTimeTask(db: Db, name: string, guildId: string, now: Date): Promise<boolean> {
+  const rows = await db.query(
+    'insert into one_time_tasks (name, guild_id, done_at) values ($1, $2, $3) on conflict do nothing returning name',
+    [name, guildId, now],
+  );
+  return rows.length > 0;
 }
 
 // ---- People who leave ----
@@ -2236,7 +2286,7 @@ export async function takeBackSignUp(db: Db, memberId: number, restartedAt: Date
          adult_confirmed_at = null, room_channel_id = null, desk_channel_id = null, waiting_message_id = null,
          inactive_since = null, nickname_offers = null,
          hello_channel_id = null, hello_message_id = null, hello_seconds = null, hello_note_id = null,
-         restarted_at = $2
+         welcome_asked_at = null, restarted_at = $2
        where id = $1`,
       [memberId, restartedAt],
     );
@@ -2276,6 +2326,7 @@ export async function wipeGuild(db: Db, guildId: string): Promise<number> {
     await tx.query(`delete from member_reports where pod_id in (${pods})`, [guildId]);
     await tx.query(`delete from blocks where blocker_id in (${members}) or blocked_id in (${members})`, [guildId]);
     await tx.query(`delete from answers where member_id in (${members})`, [guildId]);
+    await tx.query(`delete from welcome_answers where member_id in (${members})`, [guildId]);
     await tx.query(`delete from note_copies where note_id in (select id from notes where pod_id in (${pods}))`, [guildId]);
     await tx.query(`delete from notes where pod_id in (${pods})`, [guildId]);
     await tx.query('delete from prompts where guild_id = $1', [guildId]);
@@ -2295,8 +2346,8 @@ export async function wipeGuild(db: Db, guildId: string): Promise<number> {
     );
     if (left?.rows === 0) {
       await tx.query(
-        `truncate table keep_picks, member_reports, blocks, answers, note_copies, notes, prompts, pod_prompts, recap_waiting,
-           pod_recaps, seats, pods, members restart identity`,
+        `truncate table keep_picks, member_reports, blocks, answers, welcome_answers, note_copies, notes, prompts, pod_prompts,
+           recap_waiting, pod_recaps, seats, pods, members restart identity`,
       );
     }
     return forgotten.length;
@@ -2348,6 +2399,8 @@ export async function exportAnswers(db: Db, guildId: string): Promise<ExportedAn
 
 export interface ExportedMember {
   nickname: string;
+  /** Their answers to the welcome questions, by question. */
+  welcome: Record<string, string>;
   gender: Gender | null;
   ageBand: number | null;
   interests: string[];
@@ -2380,8 +2433,10 @@ export async function exportMembers(db: Db, guildId: string): Promise<ExportedMe
     notes: number;
     audio_seconds: number;
     last_note_at: Date | string | null;
+    welcome: Record<string, string> | string | null;
   }>(
     `select m.nickname, m.gender, m.age_band, m.interests, m.signed_up_at, m.left_at, m.removed_at, m.inactive_since,
+       (select coalesce(json_object_agg(w.question, w.answer), '{}'::json) from welcome_answers w where w.member_id = m.id) as welcome,
        p.id as pod_id, p.name as pod_name, p.gender_recipe, p.age_recipe,
        (select count(*)::int from notes n where n.member_id = m.id) as notes,
        (select coalesce(sum(n.seconds), 0)::float8 from notes n where n.member_id = m.id) as audio_seconds,
@@ -2395,6 +2450,8 @@ export async function exportMembers(db: Db, guildId: string): Promise<ExportedMe
   );
   return rows.map((row) => ({
     nickname: row.nickname,
+    // Some drivers hand back JSON as text.
+    welcome: typeof row.welcome === 'string' ? (JSON.parse(row.welcome) as Record<string, string>) : (row.welcome ?? {}),
     gender: row.gender,
     ageBand: row.age_band,
     interests: row.interests ?? [],

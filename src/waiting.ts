@@ -33,6 +33,7 @@ export function renderWaiting(
         ? 'You will be placed in a new pod as soon as there are enough people waiting to start one together.'
         : 'Pods will start soon, once we have enough people.',
     'This room becomes your pod.',
+    ...(member.welcomeAnswered ? [] : ['While you wait, there are three quick questions for you at your front desk.']),
     // A hello is not needed to join. Someone who records one is heard by their pod the moment they join it.
     ...(settings
       ? [

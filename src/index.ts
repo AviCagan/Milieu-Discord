@@ -52,7 +52,9 @@ import {
   handleReportWho,
 } from './reports.js';
 import { handleBlockReaction, handleBlockReactionRemoved } from './safety.js';
+import { runOneTimeTasks } from './oneTime.js';
 import { refreshIntakeMessage } from './setup.js';
+import { WELCOME_ANSWER, WELCOME_FORM, askWaitingMembers, handleWelcomeForm, handleWelcomeStart } from './welcome.js';
 import { nudgeUnfinishedSignUps } from './signUpNudge.js';
 import { setTranscripts } from './transcripts.js';
 import { buildDigest, notifyStaff } from './staff.js';
@@ -111,6 +113,10 @@ async function routeInteraction(interaction: Interaction): Promise<void> {
     await handleDeskNameStart(interaction, db);
   } else if (interaction.isModalSubmit() && interaction.customId === DESK_NAME_FORM) {
     await handleDeskNameForm(interaction, db);
+  } else if (interaction.isButton() && interaction.customId === WELCOME_ANSWER) {
+    await handleWelcomeStart(interaction, db);
+  } else if (interaction.isModalSubmit() && interaction.customId === WELCOME_FORM) {
+    await handleWelcomeForm(interaction, db);
   } else if (interaction.isButton() && interaction.customId === DESK_REPORT) {
     await handleReportStart(interaction, db);
   } else if (interaction.isStringSelectMenu() && interaction.customId === REPORT_WHO) {
@@ -204,6 +210,10 @@ client.once(Events.ClientReady, (ready) => {
       await syncRooms(guild, db);
       // Anyone left part-way when signing up needed a voice note is signed up now that it does not.
       await finishWaitingSignUps(guild, db);
+      // Changes staff asked for that the bot makes once, such as a regroup.
+      await runOneTimeTasks(guild, db);
+      // Everyone waiting for a pod who has not had the welcome questions gets them.
+      await askWaitingMembers(guild, db);
       // A new version of the bot can change how sign-up works, and what the sign-up message says with it.
       await refreshIntakeMessage(guild, db).catch((error) => console.error(`Could not refresh the sign-up message in ${guild.name}:`, error));
       // Whatever was posted in members' rooms while the bot was offline is dealt with now.

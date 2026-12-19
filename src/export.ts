@@ -2,6 +2,7 @@ import type { Db } from './db/client.js';
 import { exportAnswers, exportMembers } from './db/store.js';
 import { AGE_BANDS } from './settings.js';
 import { RECIPE_LABELS } from './staff.js';
+import { WELCOME_QUESTIONS } from './welcome.js';
 
 const GENDER_WORDS = { man: 'male', woman: 'female', other: 'other' } as const;
 // Answers are laid out with one column per question, in the order the forms ask them.
@@ -68,7 +69,7 @@ export async function buildExport(db: Db, guildId: string): Promise<PilotExport>
   const members = toCsv(
     [
       'nickname', 'gender', 'age_range', 'interests', 'signed_up_on', 'status', 'pod_id', 'pod_number', 'pod_kind', 'pod_ages',
-      'voice_notes', 'audio_seconds', 'last_note_on',
+      'voice_notes', 'audio_seconds', 'last_note_on', ...WELCOME_QUESTIONS.map((question) => question.key),
     ],
     (await exportMembers(db, guildId)).map((member) => [
       member.nickname,
@@ -84,6 +85,7 @@ export async function buildExport(db: Db, guildId: string): Promise<PilotExport>
       member.notes,
       Math.round(member.audioSeconds),
       day(member.lastNoteAt),
+      ...WELCOME_QUESTIONS.map((question) => member.welcome[question.key] ?? null),
     ]),
   );
   return { answers, members };

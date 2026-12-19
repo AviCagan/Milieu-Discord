@@ -33,6 +33,7 @@ import {
 } from './db/store.js';
 import { LONELY_OPTIONS } from './checkins.js';
 import { canTakePart, ensureRooms } from './members.js';
+import { askWelcomeQuestions } from './welcome.js';
 import { AVATAR_COUNT, AVATAR_SHEET, COLOURS, PICTURES, PICTURE_EMOJI, avatarOf, avatarParts, avatarStrip, cleanName } from './nicknames.js';
 import { tellAtDesk } from './notify.js';
 import { settlePods } from './placement.js';
@@ -460,6 +461,8 @@ export async function finishSignUp(
 
   const signedUp = (await memberById(db, member.id)) ?? member;
   await ensureRooms(guild, db, signedUp);
+  // A few written questions at their front desk, something to do while they wait for a pod.
+  await askWelcomeQuestions(guild, db, (await memberById(db, member.id)) ?? signedUp);
   const totals = await counts(db, guild.id);
   await notifyStaff(guild, db, `Sign-up ${totals.signedUp}: **${member.nickname}**.`);
   if (totals.signedUp === VARY_SIZE_AT) {

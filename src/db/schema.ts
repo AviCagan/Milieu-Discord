@@ -440,6 +440,31 @@ const MIGRATIONS: { name: string; statements: string[] }[] = [
       `alter table intake_nudges add column hour_at timestamptz`,
     ],
   },
+  {
+    name: '023_welcome_questions_and_one_time_tasks',
+    statements: [
+      // A few written questions at the front desk after signing up, about what people want from
+      // the pilot. When they were asked, when they answered, and what they said.
+      `alter table members add column welcome_asked_at timestamptz`,
+      `alter table members add column welcome_answered_at timestamptz`,
+      `create table welcome_answers (
+        member_id integer not null references members (id),
+        question text not null,
+        answer text not null,
+        answered_at timestamptz not null,
+        primary key (member_id, question)
+      )`,
+      `alter table welcome_answers enable row level security`,
+      // Changes staff asked for that the bot makes once, when it next starts, in each server.
+      `create table one_time_tasks (
+        name text not null,
+        guild_id text not null,
+        done_at timestamptz not null,
+        primary key (name, guild_id)
+      )`,
+      `alter table one_time_tasks enable row level security`,
+    ],
+  },
 ];
 
 export async function migrate(db: Db): Promise<string[]> {

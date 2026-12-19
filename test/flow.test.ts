@@ -85,7 +85,7 @@ test('the sign-up form refuses staff accounts and a name someone here already ha
   assert.equal(server.named('waiting-room').length, 1);
 });
 
-test('signing up gives a waiting room above a front desk, with nothing left to answer there', async () => {
+test('signing up gives a waiting room above a front desk, where three optional questions wait', async () => {
   const room = await podRoomOf(stage, 'u1');
   const desk = await deskOf(stage, 'u1');
   assert.deepEqual([room.name, desk.name], ['waiting-room', 'front-desk']);
@@ -102,7 +102,10 @@ test('signing up gives a waiting room above a front desk, with nothing left to a
   const posts = desk.visible.map((post) => post.content);
   assert.match(posts[0] ?? '', /Front desk/);
   assert.ok(desk.visible[0]?.pinned, 'the desk button is pinned');
-  assert.equal(posts.length, 1, 'the picture, colour and loneliness question were all dealt with while signing up');
+  // The picture, colour and loneliness question were all dealt with while signing up. Only the welcome questions follow.
+  assert.equal(posts.length, 2);
+  assert.match(posts[1] ?? '', /^<@u1> \*\*Three quick questions\*\*/);
+  assert.match(lastPost(room), /While you wait, there are three quick questions for you at your front desk\./);
   const member = await memberByUser(db, server.id, 'u1');
   assert.deepEqual(await db.query("select value from answers where member_id = $1 and survey = 'baseline'", [member?.id]), [{ value: 3 }]);
   assert.match(lastPost(stage.staff), /Sign-up 1: \*\*Amber Fox\*\*/);
