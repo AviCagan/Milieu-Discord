@@ -10,6 +10,11 @@ export interface Settings {
    * means a pod only ever opens full.
    */
   podStartsAt: number;
+  /**
+   * 1: a free seat in a pod that is already running goes to someone waiting. 0: free seats are
+   * left empty, and people waiting only ever start a new pod together.
+   */
+  refillSeats: number;
   /** Longest voice note the bot passes on, in seconds. */
   noteCapSeconds: number;
   /**
@@ -39,7 +44,9 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   podSize: 6,
   podsOpenAt: 30,
-  podStartsAt: 2,
+  // A new pod opens only once a full pod's worth of people are waiting, and they start together.
+  podStartsAt: 6,
+  refillSeats: 0,
   noteCapSeconds: 60,
   notesInARow: 2,
   cooldownMinutes: 30,
@@ -73,6 +80,7 @@ const LIMITS = {
   podSize: { min: 2, max: 10 },
   podsOpenAt: { min: 2, max: 500 },
   podStartsAt: { min: 2, max: 10 },
+  refillSeats: { min: 0, max: 1 },
   noteCapSeconds: { min: 5, max: 1200 },
   notesInARow: { min: 0, max: 20 },
   cooldownMinutes: { min: 1, max: 1440 },

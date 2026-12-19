@@ -12,7 +12,7 @@ export const oneAtATime = serialQueue();
 
 /**
  * Put everyone where they belong after anything changes who is seated or waiting.
- * In order: a free seat goes to someone in the waiting room; the first pods open once the
+ * In order: a free seat goes to someone in the waiting room, if staff have that turned on; the first pods open once the
  * launch number of people are waiting, and after that people waiting start new pods; pods
  * that have shrunk and add up to exactly one full pod are combined; and every waiting room
  * is brought up to date. Anyone who joined a pod that was already open is then welcomed.
@@ -20,7 +20,9 @@ export const oneAtATime = serialQueue();
 export async function settlePods(guild: Guild, db: Db, seed: number = Date.now()): Promise<void> {
   const { opened, newcomers } = await oneAtATime(guild.id, async () => {
     const { settings } = await getGuildSettings(db, guild.id);
-    const seated = await fillOpenSeats(guild, db, settings);
+    // Unless staff have turned it on, nobody is put into a pod that is already running: people
+    // waiting start a new pod together, so nobody arrives alone in a conversation already going.
+    const seated = settings.refillSeats ? await fillOpenSeats(guild, db, settings) : [];
     const { opened, waiting, first } = await openPods(guild, db, settings, seed);
     if (opened.length > 0) {
       const heading = first

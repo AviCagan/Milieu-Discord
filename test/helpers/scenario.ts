@@ -35,7 +35,9 @@ export async function setUp(
 ): Promise<Stage> {
   const staff = server.addRoom();
   await setStaffChannel(db, server.id, staff.id);
-  await saveSettings(db, server.id, settings);
+  // The older stories were told when pods started with two people and free seats were refilled,
+  // and are about other things. A story about how pods form says so in its own settings.
+  await saveSettings(db, server.id, { podStartsAt: 2, refillSeats: 1, ...settings });
   const front = await createFrontChannels(server.guild);
   await front.intake.send(intakeMessage());
   await setFrontChannels(db, server.id, front.intake.id, front.about.id);

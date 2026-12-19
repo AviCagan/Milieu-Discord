@@ -40,7 +40,7 @@ import { clearHostRooms, seatHost } from './host.js';
 import { refreshPodCards } from './podCard.js';
 import { pinging } from './notify.js';
 import { podNumbers, podTitle } from './podNames.js';
-import { exampleLine } from './prompts.js';
+import { exampleLine, sendOpeningPrompts } from './prompts.js';
 import { offerRecap } from './transcripts.js';
 import { seeded } from './random.js';
 import { fetchRoom } from './rooms.js';
@@ -72,10 +72,19 @@ const INTRODUCTION = '**Your pod is open.** Say hello with a voice note: who are
 // When pod-mates recorded a hello as they signed up, the pod opens with those.
 const INTRODUCTION_WITH_HELLOS =
   '**Your pod is open.** The voice notes just below are your pod-mates saying hello. Listen, then reply to someone with a voice note.';
-// Added when staff have a daily prompt list.
-const PROMPT_EVERY_DAY = ' A new prompt arrives here every day.';
+// When staff have a daily prompt list, the pod's first prompt is posted straight after this.
+const INTRODUCTION_WITH_PROMPT =
+  '**Your pod is open.** Say hello with a voice note, then answer today’s prompt, just below. A new prompt arrives here every day.';
+const INTRODUCTION_WITH_PROMPT_AND_HELLOS =
+  '**Your pod is open.** Just below are today’s prompt and your pod-mates saying hello. Listen, then answer the prompt with a voice note. A new prompt arrives here every day.';
 // Added for a pod that opens with seats still free.
 const STILL_FILLING = ' Your pod is still filling, so more people will join as they sign up.';
+
+/** What each member of a new pod is told first, by what follows it in their room. */
+function introduction(hellos: boolean, prompts: boolean): string {
+  if (prompts) return hellos ? INTRODUCTION_WITH_PROMPT_AND_HELLOS : INTRODUCTION_WITH_PROMPT;
+  return hellos ? INTRODUCTION_WITH_HELLOS : INTRODUCTION;
+}
 
 /**
  * Match the people who are waiting into pods and open them. The first pods need the launch
@@ -143,7 +152,7 @@ export async function openPods(guild: Guild, db: Db, settings: Settings, seed: n
     opened.map((pod) => pod.podId),
   );
 
-  const prompts = (await dailyPrompts(db, guild.id)).length > 0 ? PROMPT_EVERY_DAY : '';
+  const prompts = (await dailyPrompts(db, guild.id)).length > 0;
   for (const pod of opened) {
     await refreshPodCards(guild, db, pod.podId, settings.noteCapSeconds);
     const roster = await podRoster(db, pod.podId);
@@ -155,10 +164,17 @@ export async function openPods(guild: Guild, db: Db, settings: Settings, seed: n
       const hellos = roster.some((other) => other.memberId !== mate.memberId && other.hasHello);
       const room = await fetchRoom(guild, mate.roomChannelId);
       await room
-        ?.send(pinging(mate.userId, (hellos ? INTRODUCTION_WITH_HELLOS : INTRODUCTION) + prompts + filling))
+        ?.send(pinging(mate.userId, introduction(hellos, prompts) + filling))
         .catch((error) => console.error(`Pod ${pod.podId}: could not post the introduction:`, error));
     }
   }
+  // Each new pod starts at the top of the daily prompt list, the moment it opens.
+  await sendOpeningPrompts(
+    guild,
+    db,
+    opened.map((pod) => pod.podId),
+    new Date(),
+  );
   // Anyone still waiting sees the new count.
   await refreshWaitingRooms(guild, db);
   return { opened, waiting: candidates.length - planned.reduce((sum, pod) => sum + pod.members.length, 0), first };

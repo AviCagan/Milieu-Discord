@@ -106,7 +106,7 @@ const onePass = serialQueue();
  * Send this pod the next prompt on the list it has not had, unless it has had one since
  * `since`. Returns 'last' when that was the final prompt the list has for it.
  */
-async function sendNextTo(guild: Guild, db: Db, podId: number, now: Date, since: Date): Promise<'none' | 'sent' | 'last'> {
+async function sendNextTo(guild: Guild, db: Db, podId: number, now: Date, since: Date, mention: boolean): Promise<'none' | 'sent' | 'last'> {
   const prompt = await nextDailyPrompt(db, guild.id, podId);
   // Claimed before sending, so a slow send is never repeated.
   if (!prompt || !(await claimDailyPrompt(db, podId, prompt.id, now, since))) return 'none';
@@ -118,7 +118,7 @@ async function sendNextTo(guild: Guild, db: Db, podId: number, now: Date, since:
       if (!room) continue;
       // The mention is what notifies each member, in the room only they can see. The host, who
       // is in every pod, sees the prompt without being notified once for each.
-      await room.send(mate.host ? { content, allowedMentions: { parse: [] } } : pinging(mate.userId, content));
+      await room.send(mate.host || !mention ? { content, allowedMentions: { parse: [] } } : pinging(mate.userId, content));
       reached += 1;
     } catch (error) {
       // One room failing must not stop the prompt reaching the rest.
@@ -129,11 +129,11 @@ async function sendNextTo(guild: Guild, db: Db, podId: number, now: Date, since:
   return (await nextDailyPrompt(db, guild.id, podId)) ? 'sent' : 'last';
 }
 
-async function sendTo(guild: Guild, db: Db, podIds: number[], now: Date, since: Date): Promise<void> {
+async function sendTo(guild: Guild, db: Db, podIds: number[], now: Date, since: Date, mention: boolean): Promise<void> {
   const usedUp: string[] = [];
   for (const podId of podIds) {
     try {
-      if ((await sendNextTo(guild, db, podId, now, since)) === 'last') usedUp.push(await podLabel(db, podId));
+      if ((await sendNextTo(guild, db, podId, now, since, mention)) === 'last') usedUp.push(await podLabel(db, podId));
     } catch (error) {
       console.error(`Could not send pod ${podId} its daily prompt:`, error);
     }
@@ -149,16 +149,37 @@ async function sendTo(guild: Guild, db: Db, podIds: number[], now: Date, since: 
   }
 }
 
+/** However the daily hour falls, a pod is never sent two prompts from the list closer together than this. */
+export const MIN_PROMPT_GAP_MS = 12 * 60 * 60 * 1000;
+
+/**
+ * For the daily prompt now: the time today's went out, and the time since which a pod must
+ * have had no prompt to be due one, which is that time or 12 hours ago, whichever is earlier.
+ */
+export function promptWindow(now: Date, hourUtc: number): { today: Date; since: Date } {
+  const today = promptTime(now, hourUtc);
+  return { today, since: new Date(Math.min(today.getTime(), now.getTime() - MIN_PROMPT_GAP_MS)) };
+}
+
 /**
  * Once a day, at the hour staff have set, every pod gets its next prompt from the daily list:
- * the first prompt on it that the pod has not had. A pod that opened after today's prompt
- * went out gets its first tomorrow; on its first day it has its members' hellos to talk about.
+ * the first prompt on it that the pod has not had. A pod gets its first prompt when it opens,
+ * and its second at the daily hour, unless that comes within 12 hours, when it waits a day.
  * A pod that has had every prompt waits until staff add more.
  */
 export function sendDailyPrompts(guild: Guild, db: Db, now: Date): Promise<void> {
   return onePass(guild.id, async () => {
     const { settings } = await getGuildSettings(db, guild.id);
-    const since = promptTime(now, settings.promptHourUtc);
-    await sendTo(guild, db, await podsDueDailyPrompt(db, guild.id, since), now, since);
+    const { today, since } = promptWindow(now, settings.promptHourUtc);
+    await sendTo(guild, db, await podsDueDailyPrompt(db, guild.id, today, since), now, since, true);
   });
+}
+
+/**
+ * Pods that have just opened get the first prompt on the list at once. It comes straight after
+ * the message that tells members their pod is open, which has already mentioned them.
+ */
+export function sendOpeningPrompts(guild: Guild, db: Db, podIds: number[], now: Date): Promise<void> {
+  // A pod that has had any prompt, such as one made by combining others, is not given one here.
+  return onePass(guild.id, () => sendTo(guild, db, podIds, now, new Date(0), false));
 }

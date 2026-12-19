@@ -47,6 +47,7 @@ import { buildExport } from './export.js';
 import { inviteLink, isInviteLink } from './departures.js';
 import { refreshWaitingRooms } from './waiting.js';
 import { resetPilot } from './reset.js';
+import { describeRegroup, planRegroup, regroupPods } from './regroup.js';
 import { describeRestart, planRestart, restartPilot } from './restart.js';
 import { prepareServer } from './setup.js';
 import { MAX_TEXT_SETTING, numberSettingProblem, parseInterests, type NumberSetting, type Settings } from './settings.js';
@@ -58,6 +59,7 @@ const NUMBER_OPTIONS: { option: string; setting: NumberSetting; description: str
   { option: 'pod_size', setting: 'podSize', description: 'People per pod, for pods opened from now on' },
   { option: 'pods_open_at', setting: 'podsOpenAt', description: 'Sign-ups needed before the first pods open' },
   { option: 'pod_starts_at', setting: 'podStartsAt', description: 'After that, people needed waiting to start a pod, which then fills' },
+  { option: 'refill_seats', setting: 'refillSeats', description: '1: free seats in running pods go to people waiting. 0: they wait for a new pod' },
   { option: 'note_cap_seconds', setting: 'noteCapSeconds', description: 'Longest voice note, in seconds' },
   { option: 'notes_in_a_row', setting: 'notesInARow', description: 'Voice notes one person can send in a row; 0 for no limit' },
   { option: 'cooldown_minutes', setting: 'cooldownMinutes', description: 'Minutes they then wait, unless someone else speaks first' },
@@ -238,6 +240,15 @@ export const pilotCommand = (() => {
   );
   command.addSubcommand((sub) =>
     sub
+      .setName('regroup')
+      .setDescription('Close every pod except the ones you name; their members wait to start new pods together')
+      .addStringOption((option) => option.setName('keep_pods').setDescription('The numbers of the pods to keep, such as 522 or 522, 547'))
+      .addStringOption((option) =>
+        option.setName('server_name').setDescription('Leave empty to see what would happen. Type this server\'s name to do it.'),
+      ),
+  );
+  command.addSubcommand((sub) =>
+    sub
       .setName('fresh-start')
       .setDescription('Have everyone sign up again with the new form, keeping the pods you name exactly as they are')
       .addStringOption((option) => option.setName('keep_pods').setDescription('The numbers of the pods to keep, such as 522 or 522, 547'))
@@ -303,6 +314,9 @@ function describeSettings(settings: Settings): string {
     settings.podStartsAt < settings.podSize
       ? `After that, a new pod starts with: ${settings.podStartsAt} people waiting, and fills to ${settings.podSize}`
       : 'After that, a new pod starts with: a full pod of people waiting',
+    settings.refillSeats
+      ? 'Free seats in running pods: given to people waiting'
+      : 'Free seats in running pods: left empty; people waiting start new pods together',
     `Voice note limit: ${formatDuration(settings.noteCapSeconds)}`,
     settings.notesInARow > 0
       ? `Voice notes in a row: ${settings.notesInARow}, then a wait of ${settings.cooldownMinutes} minutes unless someone else speaks`
@@ -734,6 +748,34 @@ export async function handlePilot(interaction: ChatInputCommandInteraction<'cach
       // Discord stops accepting edits to a reply after fifteen minutes, so the staff channel gets it too.
       await interaction.editReply(done).catch(() => undefined);
       await notifyStaff(guild, db, done);
+      return;
+    }
+
+    case 'regroup': {
+      const keep = (interaction.options.getString('keep_pods') ?? '').split(/[\s,]+/).filter(Boolean);
+      const confirmed = interaction.options.getString('server_name')?.trim();
+      if (confirmed !== guild.name) {
+        // Without the server's name this only shows what would happen.
+        const [first, ...rest] = splitMessage(
+          `${describeRegroup(await planRegroup(db, guild.id, keep))}\n\n` +
+            (confirmed ? `Nothing was changed. To go ahead, type the server's name exactly: ${guild.name}` : `Nothing has been changed. To go ahead, run this again with \`server_name\` set to: ${guild.name}`),
+        );
+        await interaction.editReply({ content: first ?? '', allowedMentions: { parse: [] } });
+        for (const part of rest) await interaction.followUp({ content: part, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+        return;
+      }
+      await interaction.editReply('Regrouping. This can take a few minutes.');
+      const plan = await oneAtATime(guild.id, () => regroupPods(guild, db, keep));
+      const done = plan.unknown.length > 0 ? describeRegroup(plan) : `**Regrouped.**\n${describeRegroup(plan)}`;
+      // Discord stops accepting edits to a reply after fifteen minutes, so the staff channel gets it too.
+      const [first, ...rest] = splitMessage(done);
+      await interaction.editReply({ content: first ?? '', allowedMentions: { parse: [] } }).catch(() => undefined);
+      for (const part of rest) await interaction.followUp({ content: part, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } }).catch(() => undefined);
+      if (plan.unknown.length === 0) {
+        await notifyStaff(guild, db, done);
+        // Anyone waiting who can now start a pod together does.
+        await settlePods(guild, db);
+      }
       return;
     }
 

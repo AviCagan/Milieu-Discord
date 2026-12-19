@@ -13,18 +13,25 @@ export const INACTIVE_AFTER_DAYS = 5;
  * What a waiting room shows. It gives no numbers: members are not told how many people have
  * signed up or how many are needed. `launched` says whether the first pods have opened.
  */
-export function renderWaiting(member: Member, launched: boolean, settings?: Pick<Settings, 'helloPrompt' | 'helloExample'>): string {
+export function renderWaiting(
+  member: Member,
+  launched: boolean,
+  settings?: Pick<Settings, 'helloPrompt' | 'helloExample' | 'refillSeats'>,
+): string {
   if (member.inactive) {
     return [
       `**Waiting room.** You were moved here after ${INACTIVE_AFTER_DAYS} days without a voice note.`,
-      'Press **I’m back** when you are ready. You will join a pod that needs someone, or the next new pod.',
+      'Press **I’m back** when you are ready, and you will be placed in a pod again.',
     ].join('\n');
   }
   return [
     `**Waiting room.** You are signed up as **${member.nickname}**.`,
-    launched
+    // No numbers: nobody is told how many are waiting or needed.
+    launched && settings?.refillSeats !== 0
       ? 'You will be placed in a pod soon, as a seat opens up or once enough people are waiting for a new one.'
-      : 'Pods will start soon, once we have enough people.',
+      : launched
+        ? 'You will be placed in a new pod as soon as there are enough people waiting to start one together.'
+        : 'Pods will start soon, once we have enough people.',
     'This room becomes your pod.',
     // A hello is not needed to join. Someone who records one is heard by their pod the moment they join it.
     ...(settings

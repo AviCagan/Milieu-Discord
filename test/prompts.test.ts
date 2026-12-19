@@ -18,7 +18,7 @@ import {
 import { handleLeave } from '../src/members.js';
 import { settlePods } from '../src/placement.js';
 import { addToPromptList, MAX_PROMPT_LENGTH, parsePrompt, parsePromptLines, renderPromptList } from '../src/promptList.js';
-import { nextPromptTime, promptTime, sendDailyPrompts } from '../src/prompts.js';
+import { nextPromptTime, promptTime, promptWindow, sendDailyPrompts } from '../src/prompts.js';
 import { testDb } from './helpers/db.js';
 import { FakeServer } from './helpers/discord.js';
 import { allPosts, lastPost, podRoomOf, setUp, signUp, type Stage } from './helpers/scenario.js';
@@ -118,36 +118,47 @@ test('staff build the list: several at once, one at a chosen place, moved, rewor
   assert.match(renderPromptList([], [], new Date(), 10), /The daily prompt list is empty/);
 });
 
-test('a pod gets nothing from the list on the day it opens, and its first prompt when the next ones go out', async () => {
+test('a pod gets the first prompt on the list the moment it opens, and people who are waiting get none', async () => {
   await add(['One | Mine was the first coffee.', 'Two', 'Three']);
   for (const userId of ['a', 'b', 'c']) await join(userId);
   podA = (await podOf('a')) ?? 0;
-  assert.match(allPosts(await podRoomOf(stage, 'a')), /<@a> \*\*Your pod is open\.\*\* .* A new prompt arrives here every day\./);
-
-  // Today's prompts went out before this pod opened, so it is not owed one today.
-  await sendDailyPrompts(guild, db, new Date());
-  await sendDailyPrompts(guild, db, new Date(promptDay(1).getTime() - HOUR));
-  assert.deepEqual(await prompted('a'), []);
-
-  await sendDailyPrompts(guild, db, promptDay(1));
   for (const userId of ['a', 'b', 'c']) {
-    // Each member is mentioned in their own room, and the example sits under the prompt.
-    assert.equal(lastPost(await podRoomOf(stage, userId)), `<@${userId}> **Today’s prompt:** One\nFor example: “Mine was the first coffee.”`);
+    const room = await podRoomOf(stage, userId);
+    assert.match(allPosts(room), new RegExp(`<@${userId}> \\*\\*Your pod is open\\.\\*\\* Say hello with a voice note, then answer today’s prompt, just below\\. A new prompt arrives here every day\\.`));
+    // The opening message has already mentioned them, so the prompt under it does not. The example sits under the prompt.
+    assert.equal(lastPost(room), '**Today’s prompt:** One\nFor example: “Mine was the first coffee.”');
   }
   await join('d');
   assert.deepEqual(await prompted('d'), [], 'Dusty Owl is waiting, not in a pod');
 });
 
-test('a pod gets one prompt a day, however often the bot looks', async () => {
+test('the next prompt comes at the daily hour, mentions each member, and a pod gets one a day however often the bot looks', async () => {
+  // The pod had its first prompt on opening, so nothing more goes out today.
+  await sendDailyPrompts(guild, db, new Date());
+  await sendDailyPrompts(guild, db, new Date(promptDay(1).getTime() - HOUR));
+  assert.deepEqual(await prompted('a'), ['One']);
+
+  await sendDailyPrompts(guild, db, promptDay(1));
+  for (const userId of ['a', 'b', 'c']) assert.equal(lastPost(await podRoomOf(stage, userId)), `<@${userId}> **Today’s prompt:** Two`);
   await sendDailyPrompts(guild, db, promptDay(1));
   await sendDailyPrompts(guild, db, new Date(promptDay(1).getTime() + 5 * HOUR));
   await sendDailyPrompts(guild, db, new Date(promptDay(2).getTime() - 60_000));
-  assert.deepEqual(await prompted('a'), ['One']);
+  assert.deepEqual(await prompted('a'), ['One', 'Two']);
 
   // A day the bot missed is not made up: the pod carries on with the next prompt, one a day.
   await sendDailyPrompts(guild, db, new Date(promptDay(3).getTime() + HOUR));
-  assert.deepEqual(await prompted('a'), ['One', 'Two']);
-  assert.equal(lastPost(await podRoomOf(stage, 'b')), '<@b> **Today’s prompt:** Two');
+  assert.deepEqual(await prompted('a'), ['One', 'Two', 'Three']);
+  // The first pod has now had the whole list, and staff are told so.
+  assert.match(lastPost(stage.staff), new RegExp(`Pod ${await podName(db, podA)} has now had every prompt on the daily list\\. Add more with \`/pilot prompts add\``));
+});
+
+test('a pod that opens just before the daily hour is not sent a second prompt within 12 hours', () => {
+  // A pod's first prompt went out two hours before the daily hour.
+  const firstPrompt = new Date(promptDay(1).getTime() - 2 * HOUR);
+  // At the hour, a prompt sent since 12 hours before counts, so this pod is not due another.
+  assert.ok(firstPrompt.getTime() >= promptWindow(promptDay(1), PROMPT_HOUR).since.getTime());
+  // The next day, it is.
+  assert.ok(firstPrompt.getTime() < promptWindow(promptDay(2), PROMPT_HOUR).since.getTime());
 });
 
 test('a pod that opens later starts at the top of the list and stays behind the first', async () => {
@@ -155,16 +166,12 @@ test('a pod that opens later starts at the top of the list and stays behind the 
   await join('f');
   podB = (await podOf('d')) ?? 0;
   assert.notEqual(podB, podA);
-  assert.deepEqual(await prompted('d'), []);
+  assert.deepEqual(await prompted('d'), ['One'], 'the second pod starts with the first prompt, as it opens');
+  assert.deepEqual(await prompted('a'), ['One', 'Two', 'Three'], 'the first pod is not sent anything when another opens');
 
-  await sendDailyPrompts(guild, db, promptDay(4));
-  assert.deepEqual(await prompted('a'), ['One', 'Two', 'Three']);
-  assert.deepEqual(await prompted('e'), ['One'], 'the second pod starts with the first prompt');
-
-  // The first pod has now had the whole list, and staff are told so once.
-  const told = new RegExp(`Pod ${await podName(db, podA)} has now had every prompt on the daily list\\. Add more with \`/pilot prompts add\``);
-  assert.match(lastPost(stage.staff), told);
   const notices = stage.staff.visible.length;
+  await sendDailyPrompts(guild, db, promptDay(4));
+  assert.deepEqual(await prompted('e'), ['One', 'Two']);
   await sendDailyPrompts(guild, db, promptDay(5));
   await sendDailyPrompts(guild, db, promptDay(6));
   assert.deepEqual(await prompted('a'), ['One', 'Two', 'Three'], 'a pod that has had them all waits');

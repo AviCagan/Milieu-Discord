@@ -17,8 +17,6 @@ import { startHosting } from '../src/host.js';
 import { handleLeave, resetPodRoom } from '../src/members.js';
 import { settlePods } from '../src/placement.js';
 import { addToPromptList } from '../src/promptList.js';
-import { nextPromptTime, sendDailyPrompts } from '../src/prompts.js';
-import { DEFAULT_SETTINGS } from '../src/settings.js';
 import { testDb } from './helpers/db.js';
 import { FakeServer } from './helpers/discord.js';
 import { allPosts, lastPost, podCard, podRoomOf, setUp, signUp, type Stage } from './helpers/scenario.js';
@@ -115,7 +113,7 @@ test('the next person to sign up takes the free seat, and the pod is then full',
   assert.deepEqual(await counts(db, server.id), { signedUp: 6, waiting: 0, seated: 6, pods: 2 });
 });
 
-test('one person waits, and a second starts a pod with them: with the host, and a prompt when the next ones go out', async () => {
+test('one person waits, and a second starts a pod with them: with the host, and the first prompt as it opens', async () => {
   await addToPromptList(db, server.id, ['What made you smile today?'], null, 'admin', new Date());
   await startHosting(guild, db, 'nuri');
   const host = (await memberByUser(db, server.id, 'nuri'))?.nickname ?? '';
@@ -134,11 +132,10 @@ test('one person waits, and a second starts a pod with them: with the host, and 
 
   const room = await podRoomOf(stage, 'g');
   assert.match(
-    lastPost(room),
-    /^<@g> \*\*Your pod is open\.\*\* Say hello with a voice note: .* A new prompt arrives here every day\. Your pod is still filling/,
+    allPosts(room),
+    /<@g> \*\*Your pod is open\.\*\* Say hello with a voice note, then answer today’s prompt, just below\. A new prompt arrives here every day\. Your pod is still filling/,
   );
-  await sendDailyPrompts(guild, db, nextPromptTime(new Date(), DEFAULT_SETTINGS.promptHourUtc));
-  assert.equal(lastPost(room), '<@g> **Today’s prompt:** What made you smile today?');
+  assert.equal(lastPost(room), '**Today’s prompt:** What made you smile today?');
   assert.match(podCard(room)?.content ?? '', new RegExp(`\\*\\*${host}\\*\\*`), 'the host is in a pod that is still filling too');
   assert.equal((await hostSeats(db, server.id)).length, 3);
 });

@@ -67,7 +67,7 @@ async function moveToWaitingRoom(guild: Guild, db: Db, seat: SeatActivity, now: 
     await tellAtDesk(guild, db, member.deskChannelId, {
       content:
         `You have been moved out of your pod after ${INACTIVE_AFTER_DAYS} days without a voice note, and your seat has gone to someone waiting. ` +
-        'No problem: whenever you are ready, press **I’m back** and you will join a pod that has room.',
+        'No problem: whenever you are ready, press **I’m back** and you will be placed in a pod again.',
       components: [backButton()],
     });
   }
@@ -134,6 +134,6 @@ export async function handleBack(interaction: ButtonInteraction<'cached'>, db: D
   await setInactive(db, member.id, null);
   await setInactiveRoleFor(interaction.guild, db, member.userId, false);
   await settlePods(interaction.guild, db);
-  await interaction.editReply('Welcome back. You will join a pod as soon as one has room.');
+  await interaction.editReply('Welcome back. You will be placed in a pod again soon.');
   await notifyStaff(interaction.guild, db, `**${member.nickname}** is back and waiting for a pod.`);
 }

@@ -23,7 +23,7 @@ import {
   type PromptProgress,
 } from './db/store.js';
 import { podTitle } from './podNames.js';
-import { nextPromptTime, promptTime } from './prompts.js';
+import { nextPromptTime, promptTime, promptWindow } from './prompts.js';
 import { splitMessage } from './staff.js';
 
 /**
@@ -98,7 +98,8 @@ async function listNow(db: Db, guildId: string, now: Date): Promise<string> {
 async function changed(db: Db, guildId: string, what: string, now: Date): Promise<string> {
   const { settings } = await getGuildSettings(db, guildId);
   // A pod that has had nothing since today's prompt went out, such as one that had run out, gets one now.
-  const due = (await podsDueDailyPrompt(db, guildId, promptTime(now, settings.promptHourUtc))).length;
+  const { today, since } = promptWindow(now, settings.promptHourUtc);
+  const due = (await podsDueDailyPrompt(db, guildId, today, since)).length;
   const waiting = due > 0 ? `\n${due} pod${due === 1 ? ' is' : 's are'} due a prompt and get${due === 1 ? 's' : ''} the next one within a minute.` : '';
   return `${what}${waiting}\n\n${await listNow(db, guildId, now)}`;
 }

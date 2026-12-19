@@ -1265,23 +1265,23 @@ export async function nextDailyPrompt(db: Db, guildId: string, podId: number): P
 }
 
 /**
- * Open pods with someone in them that are due a prompt: they were open before `since`, the
- * time the day's prompt goes out, there is a prompt on the list they have not had, and they
- * have been sent none since then.
+ * Open pods with someone in them that are due a prompt: they were open before `openedBefore`,
+ * the time the day's prompt goes out, there is a prompt on the list they have not had, and they
+ * have been sent none since `since` (by default the same time).
  */
-export async function podsDueDailyPrompt(db: Db, guildId: string, since: Date): Promise<number[]> {
+export async function podsDueDailyPrompt(db: Db, guildId: string, openedBefore: Date, since: Date = openedBefore): Promise<number[]> {
   const rows = await db.query<{ id: number }>(
     `select p.id from pods p
      where p.guild_id = $1 and p.closed_at is null and p.opened_at < $2
        and exists (select 1 from seats s where s.pod_id = p.id and s.left_at is null and not s.host)
-       and not exists (select 1 from pod_prompts pp where pp.pod_id = p.id and pp.sent_at >= $2)
+       and not exists (select 1 from pod_prompts pp where pp.pod_id = p.id and pp.sent_at >= $3)
        and exists (
          select 1 from daily_prompts d
          where d.guild_id = p.guild_id and d.removed_at is null
            and not exists (select 1 from pod_prompts pp where pp.pod_id = p.id and pp.prompt_id = d.id)
        )
      order by p.id`,
-    [guildId, since],
+    [guildId, openedBefore, since],
   );
   return rows.map((row) => row.id);
 }
