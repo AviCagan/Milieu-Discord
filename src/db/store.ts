@@ -1206,6 +1206,49 @@ export async function addDailyPrompts(
   });
 }
 
+/** Wording compared loosely, so a prompt typed with curly or straight quotes is the same prompt. */
+const sameWording = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/[‘’]/g, "'")
+    .replace(/[“”]/g, '"')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+/**
+ * Put these prompts at the top of the list, in the order given, with the rest of the list after
+ * them. A prompt already on the list with the same wording is moved up, not added again, so a
+ * pod that has had it is never sent it twice. Returns how many were added and how many moved.
+ */
+export async function putPromptsFirst(
+  db: Db,
+  guildId: string,
+  prompts: NewPrompt[],
+  createdBy: string,
+): Promise<{ added: number; moved: number }> {
+  return db.transaction(async (tx) => {
+    const list = await dailyPrompts(tx, guildId);
+    const first: { id: number }[] = [];
+    let moved = 0;
+    for (const prompt of prompts) {
+      const same = list.find((had) => sameWording(had.body) === sameWording(prompt.body) && !first.some((one) => one.id === had.id));
+      if (same) {
+        first.push(same);
+        moved += 1;
+        continue;
+      }
+      const [row] = await tx.query<{ id: number }>(
+        'insert into daily_prompts (guild_id, body, example, position, created_by) values ($1, $2, $3, 0, $4) returning id',
+        [guildId, prompt.body, prompt.example, createdBy],
+      );
+      if (!row) throw new Error('Could not save the prompt.');
+      first.push(row);
+    }
+    await saveOrder(tx, [...first, ...list.filter((had) => !first.some((one) => one.id === had.id))]);
+    return { added: prompts.length - moved, moved };
+  });
+}
+
 /** Move the prompt at one position to another. Returns it, or nothing if there is no such prompt. */
 export async function moveDailyPrompt(db: Db, guildId: string, from: number, to: number): Promise<DailyPrompt | undefined> {
   return db.transaction(async (tx) => {

@@ -8,9 +8,12 @@ import {
   nextDailyPrompt,
   podRoster,
   podsDueDailyPrompt,
+  putPromptsFirst,
   seatedRooms,
   setDailyPromptReach,
   setPromptReach,
+  type DailyPrompt,
+  type NewPrompt,
   type Prompt,
 } from './db/store.js';
 import { avatarOf, avatarUrl } from './nicknames.js';
@@ -102,14 +105,21 @@ export const dailyPromptText = (body: string, example: string | null = null) => 
 // running when the next one starts cannot send a pod two in a day.
 const onePass = serialQueue();
 
+/** A prompt from the list that went to a pod. `last` is true when the list has no more for it. */
+export interface SentPrompt {
+  prompt: DailyPrompt;
+  reached: number;
+  last: boolean;
+}
+
 /**
  * Send this pod the next prompt on the list it has not had, unless it has had one since
- * `since`. Returns 'last' when that was the final prompt the list has for it.
+ * `since`. Returns what was sent, or nothing.
  */
-async function sendNextTo(guild: Guild, db: Db, podId: number, now: Date, since: Date, mention: boolean): Promise<'none' | 'sent' | 'last'> {
+async function sendNextTo(guild: Guild, db: Db, podId: number, now: Date, since: Date, mention: boolean): Promise<SentPrompt | undefined> {
   const prompt = await nextDailyPrompt(db, guild.id, podId);
   // Claimed before sending, so a slow send is never repeated.
-  if (!prompt || !(await claimDailyPrompt(db, podId, prompt.id, now, since))) return 'none';
+  if (!prompt || !(await claimDailyPrompt(db, podId, prompt.id, now, since))) return undefined;
   const content = dailyPromptText(prompt.body, prompt.example);
   let reached = 0;
   for (const mate of await podRoster(db, podId)) {
@@ -126,14 +136,14 @@ async function sendNextTo(guild: Guild, db: Db, podId: number, now: Date, since:
     }
   }
   await setDailyPromptReach(db, podId, prompt.id, reached);
-  return (await nextDailyPrompt(db, guild.id, podId)) ? 'sent' : 'last';
+  return { prompt, reached, last: !(await nextDailyPrompt(db, guild.id, podId)) };
 }
 
 async function sendTo(guild: Guild, db: Db, podIds: number[], now: Date, since: Date, mention: boolean): Promise<void> {
   const usedUp: string[] = [];
   for (const podId of podIds) {
     try {
-      if ((await sendNextTo(guild, db, podId, now, since, mention)) === 'last') usedUp.push(await podLabel(db, podId));
+      if ((await sendNextTo(guild, db, podId, now, since, mention))?.last) usedUp.push(await podLabel(db, podId));
     } catch (error) {
       console.error(`Could not send pod ${podId} its daily prompt:`, error);
     }
@@ -172,6 +182,26 @@ export function sendDailyPrompts(guild: Guild, db: Db, now: Date): Promise<void>
     const { settings } = await getGuildSettings(db, guild.id);
     const { today, since } = promptWindow(now, settings.promptHourUtc);
     await sendTo(guild, db, await podsDueDailyPrompt(db, guild.id, today, since), now, since, true);
+  });
+}
+
+/**
+ * Put these prompts at the top of the list and send one pod the first it has not had straight
+ * away, whatever it was sent today, as staff asked. Both happen in one pass, so the daily
+ * prompts cannot send that pod one in between. From then on it goes down the list one a day.
+ */
+export function putFirstAndSendNow(
+  guild: Guild,
+  db: Db,
+  prompts: NewPrompt[],
+  podId: number | undefined,
+  createdBy: string,
+  now: Date,
+): Promise<{ added: number; moved: number; sent: SentPrompt | undefined }> {
+  return onePass(guild.id, async () => {
+    const loaded = await putPromptsFirst(db, guild.id, prompts, createdBy);
+    const sent = podId === undefined ? undefined : await sendNextTo(guild, db, podId, now, now, true);
+    return { ...loaded, sent };
   });
 }
 

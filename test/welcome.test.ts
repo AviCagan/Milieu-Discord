@@ -117,10 +117,10 @@ test('a regroup asked for once runs by itself at start-up, keeping pod 522, and 
   const pod = (await podOf('a')) ?? 0;
   assert.ok(pod > 0);
   // Without a pod 522 open, nothing is changed and staff are told.
-  assert.deepEqual(await runOneTimeTasks(guild, db), ['regroup-keep-522']);
+  assert.deepEqual(await runOneTimeTasks(guild, db, new Date(), ['regroup-keep-522']), ['regroup-keep-522']);
   assert.match(lastPost(stage.staff), /^The regroup that was asked for did not run\. There is no open pod 522\. .* Run `\/pilot regroup` to do it yourself\./);
   assert.equal(await podOf('a'), pod);
-  assert.deepEqual(await runOneTimeTasks(guild, db), [], 'it is not tried again');
+  assert.deepEqual(await runOneTimeTasks(guild, db, new Date(), ['regroup-keep-522']), [], 'it is not tried again');
 });
 
 test('when pod 522 is open, it is kept and every other pod is closed', async () => {
@@ -135,7 +135,7 @@ test('when pod 522 is open, it is kept and every other pod is closed', async () 
   for (const userId of ['d', 'e']) await db.query('insert into seats (pod_id, member_id) values ($1, $2)', [keptPod, await idOf(userId)]);
   await db.query("delete from one_time_tasks where name = 'regroup-keep-522'");
 
-  assert.deepEqual(await runOneTimeTasks(guild, db), ['regroup-keep-522']);
+  assert.deepEqual(await runOneTimeTasks(guild, db, new Date(), ['regroup-keep-522']), ['regroup-keep-522']);
   assert.match(lastPost(stage.staff), /^\*\*Regrouped, as asked\.\*\*\n\*\*Pod 522 stays as it is\*\*, with \*\*Dusty\*\*, \*\*Ember\*\*\./);
   assert.equal(await podName(db, keptPod), '522');
   assert.deepEqual((await podRoster(db, keptPod)).map((mate) => mate.nickname).sort(), ['Dusty', 'Ember']);
